@@ -14,19 +14,22 @@ import (
 	"time"
 )
 
-const version = "2.0.0"
+const version = "2.1.0"
 
 type config struct {
-	inputs  []string
-	pipe    bool
-	headers []string
-	timeout int
-	jobs    int
+	inputs    []string
+	pipe      bool
+	recursive bool
+	merge     bool
+	headers   []string
+	timeout   int
+	jobs      int
 
 	mode    string
 	keys    []string
 	query   string
 	q       []qseg
+	where   []pred
 	pattern string
 	literal []byte
 	re      *regexp.Regexp
@@ -42,20 +45,40 @@ type config struct {
 	indent       int
 	limit        int
 	icase        bool
+	count        bool // print just a number
+	tally        bool // print value<TAB>count
+	raw          bool
+	compact      bool
+	jsonOut      bool
+	brief        bool
+	exitCode     bool
 	color        string
 	quiet        bool
 	help, ver    bool
 	fromStdin    bool
+
+	// run state
+	notes   []string
+	matched int  // values found by -q / --find / --grep
+	differs bool // --diff found differences
+	release func()
 }
 
-type modeFn func(*config, *source, *bufio.Writer, *cacheBuf) (string, error)
+// hasSel reports whether -q / --where narrow what the modes look at.
+func (c *config) hasSel() bool { return c.query != "" }
 
-var modes = map[string]modeFn{
-	"keys": modeKeys, "values": modeValues,
-	"tree": modeTree, "pretty": modePretty, "minify": modePretty, "flat": modeFlat,
-	"query": modeQuery, "find": modeFind,
-	"schema": modeSchema, "gen": modeGen, "stats": modeStats,
-	"table": modeTable, "csv": modeTable, "diff": modeDiff,
+// selText describes the active selection for summaries and errors.
+func (c *config) selText() string {
+	s := c.query
+	for _, p := range c.where {
+		s += " where " + p.src
+	}
+	return s
+}
+
+// note queues a remark for stderr (e.g. "… 120 more keys").
+func (c *config) note(format string, args ...any) {
+	c.notes = append(c.notes, fmt.Sprintf(format, args...))
 }
 
 // prepTmpl compiles a -rk / -rv template: {key}, {value} and \1 become the
@@ -133,6 +156,10 @@ func parseArgs(args []string) (*config, error) {
 			c.inputs = append(c.inputs, multi()...)
 		case "-p", "-P", "-pipe", "--pipe", "--PIPE":
 			c.pipe = true
+		case "-R", "--recursive":
+			c.recursive = true
+		case "-m", "--merge":
+			c.merge = true
 		case "-k", "--keys", "--keys_search":
 			c.keys = append(c.keys, multi()...)
 			if len(c.keys) == 0 {
@@ -176,6 +203,14 @@ func parseArgs(args []string) (*config, error) {
 		case "-q", "--query":
 			if c.query, err = val(); err == nil {
 				c.q, err = parseQuery(c.query)
+			}
+		case "-w", "--where":
+			var v string
+			if v, err = val(); err == nil {
+				var p pred
+				if p, err = parseWhere(v); err == nil {
+					c.where = append(c.where, p)
+				}
 			}
 		case "-g", "--grep":
 			if c.pattern, err = val(); err == nil {
@@ -228,6 +263,20 @@ func parseArgs(args []string) (*config, error) {
 			c.limit, err = num()
 		case "-I", "--ignore-case":
 			c.icase = true
+		case "--count":
+			c.count = true
+		case "--tally":
+			c.tally = true
+		case "-r", "--raw":
+			c.raw = true
+		case "--compact", "--jsonl":
+			c.compact = true
+		case "--json":
+			c.jsonOut = true
+		case "--brief":
+			c.brief = true
+		case "--exit-code":
+			c.exitCode = true
 		case "--color", "--colour":
 			if c.color, err = val(); err == nil && c.color != "auto" && c.color != "always" && c.color != "never" {
 				err = fmt.Errorf("--color supports auto, always or never, got %q", c.color)
@@ -247,13 +296,17 @@ func parseArgs(args []string) (*config, error) {
 			return nil, err
 		}
 	}
+	if len(c.where) > 0 && c.query == "" {
+		c.query = ".[]" // --where alone filters the items of the root array
+		c.q, _ = parseQuery(c.query)
+	}
 	c.mode = explicit
 	if c.mode == "" {
 		switch {
-		case c.query != "":
-			c.mode = "query"
 		case len(c.keys) > 0:
 			c.mode = "values"
+		case c.query != "":
+			c.mode = "query"
 		default:
 			c.mode = "keys"
 		}
@@ -269,6 +322,12 @@ func parseArgs(args []string) (*config, error) {
 		}
 		c.re = re
 	}
+	if c.tally && c.mode != "keys" && c.mode != "values" && c.mode != "query" {
+		return nil, fmt.Errorf("--tally works with the key list, -k and -q")
+	}
+	if c.jsonOut && c.mode != "schema" {
+		return nil, fmt.Errorf("--json is only available with --schema")
+	}
 	return c, nil
 }
 
@@ -280,20 +339,22 @@ func helpText() string {
 	var b strings.Builder
 	b.WriteString("\n" + logo())
 	fmt.Fprintf(&b, "  %sExplore, search and reshape JSON at native speed%s  %sv%s%s\n", d, r, a, version, r)
-	fmt.Fprintf(&b, "\n%sUSAGE%s\n  ja [options] <file | glob | URL | -> ...\n  cat list.txt | ja -p [options]\n", h, r)
+	fmt.Fprintf(&b, "\n%sUSAGE%s\n  ja [options] <file | folder | glob | URL | -> ...\n  cat list.txt | ja -p [options]\n", h, r)
 	fmt.Fprintf(&b, "\n%sINPUT%s\n", h, r)
-	b.WriteString(opt("-i, --input X...", "files, globs or URLs (also accepted without -i)"))
+	b.WriteString(opt("-i, --input X...", "files, folders, globs or URLs (also accepted without -i)"))
+	b.WriteString(opt("-R, --recursive", "include subfolders when an input is a folder"))
+	b.WriteString(opt("-m, --merge", "treat all inputs as one: a single result for the whole set"))
 	b.WriteString(opt("-p, --pipe", "read stdin: raw JSON, or a list of files/URLs (one per line)"))
 	b.WriteString(opt("-H, --header 'K: V'", "extra HTTP header (repeatable)"))
 	b.WriteString(opt("    --timeout SEC", "HTTP timeout (default 30)"))
-	b.WriteString(opt("-j, --jobs N", "parallel downloads (default 8)"))
+	b.WriteString(opt("-j, --jobs N", "inputs loaded in parallel (default 8)"))
 	fmt.Fprintf(&b, "\n%sMODES%s %s(default: list every unique key)%s\n", h, r, d, r)
 	b.WriteString(opt("-k, --keys K...", "unique values of the given keys (globs allowed: 'user*')"))
 	b.WriteString(opt("-t, --tree", "tree view (limit with --depth)"))
 	b.WriteString(opt("-s, --stats", "statistics dashboard"))
 	b.WriteString(opt("-S, --schema", "every path with its types, counts and optional fields"))
 	b.WriteString(opt("-f, --flat", "one 'path = value' line per leaf (grep friendly)"))
-	b.WriteString(opt("-q, --query PATH", "select values: .users[].name  ..id  .a[0]  .*.x"))
+	b.WriteString(opt("-q, --query PATH", "select values by path (see PATH SYNTAX)"))
 	b.WriteString(opt("-F, --find TEXT", "case-insensitive text search in keys and values"))
 	b.WriteString(opt("-g, --grep REGEX", "regex search in keys and values"))
 	b.WriteString(opt("-T, --table", "array of objects / JSON Lines as a table (-k picks columns)"))
@@ -301,29 +362,51 @@ func helpText() string {
 	b.WriteString(opt("    --pretty, --minify", "re-format the document"))
 	b.WriteString(opt("    --gen ts|go", "generate TypeScript interfaces or Go structs"))
 	b.WriteString(opt("-d, --diff OTHER", "structural diff against another file or URL"))
+	fmt.Fprintf(&b, "\n%sSELECT AND COUNT%s\n", h, r)
+	b.WriteString(opt("-w, --where 'PATH OP VAL'", "keep only selected items matching: == != < <= > >= ~=regex"))
+	b.WriteString(opt("    --count", "print only how many (keys, values, matches, leaves, rows)"))
+	b.WriteString(opt("    --tally", "print value<TAB>count for keys, -k values or -q results"))
+	b.WriteString(opt("-n, --limit N", "show at most N items (keys, values, matches, rows, top keys)"))
+	b.WriteString(opt("-r, --raw", "-q prints strings without quotes or escapes"))
+	b.WriteString(opt("    --compact, --jsonl", "-q prints one compact JSON value per line"))
+	b.WriteString(opt("    --sort name|count", "sort the key list or a --tally"))
 	fmt.Fprintf(&b, "\n%sOPTIONS%s\n", h, r)
 	b.WriteString(opt("-c, --cache [true|false]", "write every key/value pair to *_cache.json"))
 	b.WriteString(opt("-rk, --regex_key TPL", "template per key:   -rk 'key={key}\\n'"))
 	b.WriteString(opt("-rv, --regex_value TPL", "template per value: -rv '{value};'"))
-	b.WriteString(opt("    --sort name|count", "sort the key list"))
 	b.WriteString(opt("-I, --ignore-case", "case-insensitive -k and --grep"))
-	b.WriteString(opt("-D, --depth N", "max depth for --tree"))
-	b.WriteString(opt("-n, --limit N", "max rows for --table/--csv, top keys for --stats"))
+	b.WriteString(opt("-D, --depth N", "max depth for --tree and --schema"))
+	b.WriteString(opt("    --json", "--schema as JSON"))
+	b.WriteString(opt("    --brief", "--diff prints only the totals"))
+	b.WriteString(opt("    --exit-code", "exit 1 when -q/-F/-g find nothing or --diff finds differences"))
 	b.WriteString(opt("    --indent N", "indent for --pretty and -q (default 2)"))
 	b.WriteString(opt("    --color MODE", "auto | always | never  (NO_COLOR is honoured)"))
-	b.WriteString(opt("    --quiet", "no headers or summaries"))
+	b.WriteString(opt("    --quiet", "no headers, summaries or notes"))
 	b.WriteString(opt("-h, --help   -v, --version", ""))
+	fmt.Fprintf(&b, "\n%sPATH SYNTAX%s %s(-q and the left side of --where)%s\n", h, r, d, r)
+	for _, e := range [][2]string{
+		{".a.b", "member b of member a"},
+		{".a[0]", "item 0 of an array"},
+		{".a[]  .a[*]  .a.*", "every child of a: array items or object members, one level"},
+		{"..x", "every x at any depth"},
+		{`.["x.y"]  .a["odd key"]`, "names with dots, spaces or brackets need [\"...\"]"},
+	} {
+		fmt.Fprintf(&b, "  %s%-26s%s %s\n", k, e[0], r, e[1])
+	}
 	fmt.Fprintf(&b, "\n%sEXAMPLES%s\n", h, r)
 	for _, e := range [][2]string{
 		{"ja data.json", "list all keys"},
 		{"ja data.json -k name url", "unique values of name and url"},
+		{"ja ./folder -k url -m", "every url in every JSON file of a folder"},
+		{"ja data.json -q '.users[]' --count", "how many users?"},
+		{"ja data.json -q '.users[].role' --tally", "users per role"},
+		{"ja data.json -q '.items[]' -w 'price>100' -T", "filter, then tabulate"},
 		{"ja https://api.github.com/users/octocat -t", "fetch and show as a tree"},
-		{"ja data.json -q '.users[].address' -T", "query + table"},
 		{"ja logs.jsonl -F error", "search JSON Lines"},
-		{"ja a.json -d b.json", "what changed?"},
-		{"cat list_urls.txt | ja -p -s", "stats for many URLs, fetched in parallel"},
+		{"ja a.json -d b.json --brief", "what changed?"},
+		{"cat list_urls.txt | ja -p -s -m", "one dashboard for many URLs"},
 	} {
-		fmt.Fprintf(&b, "  %s%-44s%s %s# %s%s\n", a, e[0], r, d, e[1], r)
+		fmt.Fprintf(&b, "  %s%-46s%s %s# %s%s\n", a, e[0], r, d, e[1], r)
 	}
 	b.WriteString("\n")
 	return b.String()
@@ -367,6 +450,9 @@ func reportError(ew io.Writer, src *source, err error) {
 	}, string(bytes.ToValidUTF8(d[ls:le], []byte("?"))))
 	caret := width(string(bytes.ToValidUTF8(d[ls:off], []byte("?"))))
 	fmt.Fprintf(ew, "  %s│%s %s\n  %s│%s %s%s^%s\n", P.D, P.R, snip, P.D, P.R, strings.Repeat(" ", caret), P.Bad, P.R)
+	if hint := formatHint(d); hint != "" && se.Off < 4 {
+		fmt.Fprintf(ew, "  %shint: %s%s\n", P.Warn, hint, P.R)
+	}
 }
 
 // run is the whole program; it is separated from main so tests can drive it.
@@ -407,60 +493,150 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, tty bool) int
 
 	srcs := gather(cfg, stdin)
 	if len(srcs) == 0 {
-		fmt.Fprintf(stderr, "%s✗ no input: give a file, a URL or pipe something in (see --help)%s\n", P.Bad, P.R)
+		fmt.Fprintf(stderr, "%s✗ no input: give a file, a folder, a URL or pipe something in (see --help)%s\n", P.Bad, P.R)
 		return 2
 	}
 	var cb *cacheBuf
 	if cfg.cache && (cfg.mode == "keys" || cfg.mode == "values") {
 		cb = &cacheBuf{}
 	}
-	fn := modes[cfg.mode]
-	rc := 0
+	merged := cfg.merge && mergeable[cfg.mode] && len(srcs) > 1
 	chrome := fancy && !cfg.quiet
+	plainHeaders := !fancy && !merged && len(srcs) > 1 && !cfg.quiet && !cfg.hasRK && !cfg.hasRV
+
+	// notes flushes queued remarks ("… 40 more keys") to stderr.
+	notes := func() {
+		w.Flush()
+		if !cfg.quiet {
+			for _, n := range cfg.notes {
+				fmt.Fprintf(stderr, "%s%s%s\n", P.D, n, P.R)
+			}
+		}
+		cfg.notes = cfg.notes[:0]
+	}
+	footer := func(sum string, bytesIn int64, el time.Duration, inputs int) {
+		if !chrome || sum == "" {
+			return
+		}
+		extra := ""
+		if inputs > 1 {
+			extra = fmt.Sprintf(" · %s inputs · %s", commas(int64(inputs)), human(bytesIn))
+		}
+		speed := ""
+		if sec := el.Seconds(); sec > 0 && bytesIn >= 1<<20 {
+			speed = fmt.Sprintf(" · %.0f MB/s", float64(bytesIn)/1048576/sec)
+		}
+		fmt.Fprintf(w, "%s✓%s %s%s%s · %s%s%s\n", P.Good, P.R, P.D, sum, extra, fdur(el), speed, P.R)
+	}
+
+	var (
+		shared  runner // the single runner used by --merge
+		failed  []string
+		okCount int
+		allIn   int64
+		allEl   time.Duration
+	)
 	for _, s := range srcs {
 		<-s.done
-		if s.err != nil {
-			reportError(stderr, s, s.err)
-			rc = 1
-			continue
-		}
-		if chrome {
-			extra := human(int64(len(s.data)))
-			if s.url {
-				extra += " · fetched in " + fdur(s.took)
+		func() {
+			defer cfg.release()
+			if s.err != nil {
+				reportError(stderr, s, s.err)
+				failed = append(failed, s.name)
+				return
 			}
-			fmt.Fprintf(w, "\n%s▌%s %s%s%s  %s%s%s\n", P.Accent, P.R, P.B, grad(s.name), P.R, P.D, extra, P.R)
-		} else if len(srcs) > 1 && !cfg.quiet && !cfg.hasRK && !cfg.hasRV {
-			w.Flush()
-			fmt.Fprintf(stderr, "Input: %s\n", s.name)
-		}
-		scb := cb
-		if strings.HasSuffix(s.name, "_cache.json") {
-			scb = nil // never build a cache out of a cache
-		}
+			if merged {
+				// a broken file must not leave half of itself in the totals
+				if _, err := Parse(s.data, nopHandler{}); err != nil {
+					w.Flush()
+					reportError(stderr, s, err)
+					failed = append(failed, s.name)
+					return
+				}
+			} else if chrome {
+				extra := human(int64(len(s.data)))
+				if s.url {
+					extra += " · fetched in " + fdur(s.took)
+				}
+				fmt.Fprintf(w, "\n%s▌%s %s%s%s  %s%s%s\n", P.Accent, P.R, P.B, grad(s.name), P.R, P.D, extra, P.R)
+			} else if plainHeaders {
+				w.Flush()
+				fmt.Fprintf(stderr, "Input: %s\n", s.name)
+			}
+			scb := cb
+			if strings.HasSuffix(s.name, "_cache.json") {
+				scb = nil // never build a cache out of a cache
+			}
+			r := shared
+			if r == nil {
+				r = newRunner(cfg, w, scb)
+				if merged {
+					shared = r
+				}
+			}
+			t0 := time.Now()
+			err := r.add(s)
+			sum := ""
+			if err == nil && !merged {
+				sum, err = r.finish()
+			}
+			el := time.Since(t0)
+			allIn += int64(len(s.data))
+			allEl += el
+			if err != nil {
+				w.Flush()
+				reportError(stderr, s, err)
+				failed = append(failed, s.name)
+				return
+			}
+			okCount++
+			if !merged {
+				footer(sum, int64(len(s.data)), el, 1)
+				notes()
+			}
+		}()
+		s.data = nil // let the buffer go before the next input is scanned
+		w.Flush()
+	}
+	if merged && shared != nil {
 		t0 := time.Now()
-		sum, err := fn(cfg, s, w, scb)
-		el := time.Since(t0)
+		sum, err := shared.finish()
 		if err != nil {
 			w.Flush()
-			reportError(stderr, s, err)
-			rc = 1
-			continue
+			reportError(stderr, nil, err)
+			failed = append(failed, "merged output")
+		} else {
+			footer(sum, allIn, allEl+time.Since(t0), okCount)
 		}
-		if chrome && sum != "" {
-			speed := ""
-			if sec := el.Seconds(); sec > 0 && len(s.data) >= 1<<20 {
-				speed = fmt.Sprintf(" · %.0f MB/s", float64(len(s.data))/1048576/sec)
-			}
-			fmt.Fprintf(w, "%s✓%s %s%s · %s%s%s\n", P.Good, P.R, P.D, sum, fdur(el), speed, P.R)
-		}
-		w.Flush()
+		notes()
 	}
 	if cb != nil && cb.n > 0 {
 		w.Flush()
 		writeCache(stderr, cfg, cb, srcs)
 	}
-	return rc
+	if len(srcs) > 1 && !cfg.quiet && (len(failed) > 0 || chrome) {
+		w.Flush()
+		line := fmt.Sprintf("%d inputs: %d ok", len(srcs), okCount)
+		if len(failed) > 0 {
+			names := failed
+			more := ""
+			if len(names) > 5 {
+				more = fmt.Sprintf(", … %d more", len(names)-5)
+				names = names[:5]
+			}
+			line += fmt.Sprintf(" · %d failed (%s%s)", len(failed), strings.Join(names, ", "), more)
+		}
+		fmt.Fprintf(stderr, "%s%s%s\n", P.D, line, P.R)
+	}
+	switch {
+	case len(failed) > 0:
+		return 1
+	case cfg.exitCode && cfg.mode == "diff" && cfg.differs:
+		return 1
+	case cfg.exitCode && (cfg.mode == "query" || cfg.mode == "find") && cfg.matched == 0:
+		return 1
+	}
+	return 0
 }
 
 func main() {

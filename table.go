@@ -135,36 +135,41 @@ func (h *tableH) Value(k Kind, key []byte, off, end int) {
 	}
 }
 
-func modeTable(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	csvOut := cfg.mode == "csv"
-	data := src.data
-	if cfg.query != "" {
-		sel, err := selectRaw(src.data, cfg.q)
-		if err != nil {
-			return "", err
-		}
-		if len(sel) == 0 {
-			return "", fmt.Errorf("query %s matched nothing", cfg.query)
-		}
-		if len(sel) == 1 {
-			data = sel[0]
-		} else {
-			// several matches: each one becomes a row
-			var b []byte
-			for _, s := range sel {
-				b = append(append(b, s...), '\n')
-			}
-			data = b
+type tableR struct {
+	cfg *config
+	w   *bufio.Writer
+	h   *tableH
+}
+
+func (r *tableR) add(src *source) error {
+	ds, err := docs(r.cfg, src)
+	if err != nil {
+		return err
+	}
+	if r.cfg.hasSel() && len(ds) == 0 {
+		return fmt.Errorf("query %s matched nothing", r.cfg.selText())
+	}
+	for _, d := range ds {
+		// every document decides again what a row is: the items of an
+		// array, or the document itself
+		r.h.d, r.h.depth, r.h.rowDepth, r.h.inRow, r.h.cur = d, 0, -1, false, nil
+		if _, err := Parse(d, r.h); err != nil {
+			return err
 		}
 	}
-	h := newTableH(data, cfg.keys, csvOut, cfg.limit)
-	if _, err := Parse(data, h); err != nil {
-		return "", err
-	}
+	return nil
+}
+
+func (r *tableR) finish() (string, error) {
+	cfg, w, h := r.cfg, r.w, r.h
 	if len(h.cols) == 0 {
 		return "", fmt.Errorf("nothing tabular here: expected an array of objects (try -q to select one)")
 	}
-	if csvOut {
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", h.total)
+		return "", nil
+	}
+	if cfg.mode == "csv" {
 		cw := csv.NewWriter(w)
 		cw.Write(h.cols)
 		rec := make([]string, len(h.cols))
@@ -184,6 +189,7 @@ func modeTable(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, 
 	sum := fmt.Sprintf("%s rows × %d columns", commas(int64(h.total)), len(h.cols))
 	if h.total > len(h.rows) {
 		sum += fmt.Sprintf(" · showing first %s", commas(int64(len(h.rows))))
+		cfg.note("… %s more rows (raise -n to see them)", commas(int64(h.total-len(h.rows))))
 	}
 	if hidden > 0 {
 		sum += fmt.Sprintf(" · %d columns hidden (widen the terminal or pick some with -k)", hidden)

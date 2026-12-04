@@ -1,5 +1,7 @@
 # Contributing
 
+> 🇧🇷 [Versão em português](CONTRIBUTING.pt-BR.md)
+
 Thanks for wanting to improve jsonAnalytic.
 
 ## Setup
@@ -49,10 +51,14 @@ go test -run "^$" -bench . .
 
 ## Adding a mode
 
-The step-by-step is at the end of [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#adding-a-mode). Remember to update `helpText`, `docs/USAGE.md`, the table in `readme.md` and `CHANGELOG.md`.
+The step-by-step is at the end of [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#adding-a-mode). Remember to update `helpText`, both `USAGE` files, the table in both readmes and both `CHANGELOG` files.
+
+## Documentation in two languages
+
+Every document exists in English (`NAME.md`) and in Portuguese (`NAME.pt-BR.md`). When you change one, change the other in the same change.
 
 ## Releasing
 
-1. Update `version` in `main.go` and add a section to `CHANGELOG.md`.
+1. Update `version` in `main.go` and add a section to both `CHANGELOG` files.
 2. Run `build.bat` or `./build.sh` — it vets, tests and writes all platform binaries to `dist/`.
 3. Tag the commit and attach the files in `dist/` to the GitHub release.

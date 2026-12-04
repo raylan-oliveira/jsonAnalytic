@@ -19,10 +19,11 @@ A versão 2 é uma reescrita completa em Go do script original em Python. Ela ma
 
 - **Rápido** – um scanner escrito à mão, sem alocações, lê JSON a **~1 GB/s**; um arquivo de 163 MB é analisado em cerca de um terço de segundo.
 - **Colorido** – true color, gradientes, barras, guias em arco-íris na árvore e tabelas com bordas. As cores se desligam sozinhas quando a saída vai para um pipe, então continua ótimo para scripts.
-- **Qualquer entrada** – arquivos, globs, URLs (baixadas em paralelo), JSON direto no stdin, listas de arquivos/URLs no stdin, JSON Lines.
+- **Qualquer entrada** – arquivos, pastas inteiras, globs, URLs (baixadas em paralelo), JSON direto no stdin, listas de arquivos/URLs no stdin, JSON Lines, gzip.
+- **Contar e filtrar sem linguagem de consulta** – `--count`, `--tally`, `-n` e um `--where` declarativo.
 - **14 modos** – chaves, valores, árvore, estatísticas, esquema, plano, consulta, busca por texto, busca por regex, tabela, CSV, formatar/minificar, geração de código (TypeScript / Go) e diff.
 - **Portátil** – um executável estático, sem runtime, sem `pip install`.
-- **Testado** – 93 % de cobertura, fuzzing e verificação cruzada com a biblioteca padrão do Go. Veja [docs/TESTING.md](docs/TESTING.md).
+- **Testado** – 94 % de cobertura, fuzzing e verificação cruzada com a biblioteca padrão do Go. Veja [docs/TESTING.pt-BR.md](docs/TESTING.pt-BR.md).
 
 ## Instalação
 
@@ -109,6 +110,34 @@ ja examples/sample.json -q .products -T
 ja examples/sample.json -F ana
 ```
 
+### Uma pasta inteira de uma vez
+
+```bash
+ja ./dados -k url -m
+```
+
+Cada `url` distinta encontrada em qualquer arquivo JSON da pasta. `-m` (mesclar) faz chaves, valores, estatísticas, esquemas e tabelas descreverem todas as entradas juntas; `-R` inclui as subpastas.
+
+### Contar, agrupar, filtrar
+
+```bash
+ja examples/sample.json -q ".users[]" --count
+```
+
+```bash
+ja examples/sample.json -q ".users[].name" --tally --sort count
+```
+
+```
+Ana     2
+Bruno   1
+Carla   1
+```
+
+```bash
+ja examples/sample.json -q ".users[]" -w "active==true" -w "id>1" -T -k id name
+```
+
 ### E mais
 
 ```bash
@@ -146,9 +175,11 @@ cat examples/list_jsons.txt | ja -p -s
 | `--gen ts\|go` | **código** | interfaces TypeScript ou structs Go inferidas dos dados |
 | `-d OUTRO` | **diff** | comparação estrutural, folha a folha, com outro arquivo ou URL |
 
-Opções úteis: `-c` grava o arquivo de cache, `-rk` / `-rv` formatam cada chave/valor com um modelo, `--sort name|count`, `-I` ignora maiúsculas, `-n N` limita linhas, `--color always|never`, `--quiet`.
+Opções que valem em vários modos: `-m` mescla as entradas, `-R` desce nas subpastas, `--count`, `--tally`, `-n N`, `-w/--where`, `-r/--raw`, `--jsonl`.
 
-A referência completa, com todas as opções e muitos exemplos, está em **[docs/USAGE.md](docs/USAGE.md)** (em inglês). `ja --help` mostra o resumo no terminal.
+Outras opções úteis: `-c` grava o arquivo de cache, `-rk` / `-rv` formatam cada chave/valor com um modelo, `--sort name|count`, `-I` ignora maiúsculas, `-n N` limita linhas, `--color always|never`, `--quiet`.
+
+A referência completa, com todas as opções e muitos exemplos, está em **[docs/USAGE.pt-BR.md](docs/USAGE.pt-BR.md)**. `ja --help` mostra o resumo no terminal (em inglês).
 
 ## Desempenho
 
@@ -165,11 +196,11 @@ Medido em um notebook Core i5 de 12ª geração (Windows 11), com um arquivo de 
 | jsonAnalytic v1 (Python), listar chaves | não terminou em 10 minutos |
 
 Em um arquivo de 2 MB a v1 leva 1,5 s e a v2 leva 0,06 s (quase tudo é o tempo de iniciar o processo).
-O benchmark do scanner marca **1,1 GB/s com 0 alocações**, cerca de 15× mais rápido que o `encoding/json`. O porquê está em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+O benchmark do scanner marca **1,1 GB/s com 0 alocações**, cerca de 15× mais rápido que o `encoding/json`. O porquê está em [docs/ARCHITECTURE.pt-BR.md](docs/ARCHITECTURE.pt-BR.md).
 
 ## Vindo da v1 (Python)?
 
-Todas as linhas de comando da v1 continuam funcionando — `-i`, `-p`, `-k`, `-c`, `-rk`, `-rv` e seus nomes longos são aceitos. Há algumas mudanças intencionais de comportamento; a principal é que **o arquivo de cache agora só é criado com `-c`** (antes era criado em toda execução). Detalhes em **[docs/MIGRATION.md](docs/MIGRATION.md)**. O script original está preservado em [`legacy/`](legacy/).
+Todas as linhas de comando da v1 continuam funcionando — `-i`, `-p`, `-k`, `-c`, `-rk`, `-rv` e seus nomes longos são aceitos. Há algumas mudanças intencionais de comportamento; a principal é que **o arquivo de cache agora só é criado com `-c`** (antes era criado em toda execução). Detalhes em **[docs/MIGRATION.pt-BR.md](docs/MIGRATION.pt-BR.md)**. O script original está preservado em [`legacy/`](legacy/).
 
 ## Testes
 
@@ -177,16 +208,16 @@ Todas as linhas de comando da v1 continuam funcionando — `-i`, `-p`, `-k`, `-c
 go test .
 ```
 
-A suíte cobre o scanner (eventos, 19 entradas inválidas com posição exata do erro, 400 documentos aleatórios comparados com a biblioteca padrão, fuzzing) e a linha de comando de ponta a ponta (todos os modos, cache, stdin, HTTP com servidor local, erros, cores). Veja [docs/TESTING.md](docs/TESTING.md).
+A suíte cobre o scanner (eventos, 19 entradas inválidas com posição exata do erro, 400 documentos aleatórios comparados com a biblioteca padrão, fuzzing) e a linha de comando de ponta a ponta (todos os modos, cache, stdin, HTTP com servidor local, erros, cores). Veja [docs/TESTING.pt-BR.md](docs/TESTING.pt-BR.md).
 
 ## Documentação
 
 | Documento | Conteúdo |
 |-----------|----------|
 | [docs/EXEMPLOS.md](docs/EXEMPLOS.md) | passeio guiado analisando APIs públicas reais (IBGE, terremotos, Nobel, GitHub...) |
-| [docs/USAGE.md](docs/USAGE.md) | referência completa da linha de comando e receitas |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | organização do código e por que é rápido |
-| [docs/TESTING.md](docs/TESTING.md) | suíte de testes, fuzzing, benchmarks, cobertura |
-| [docs/MIGRATION.md](docs/MIGRATION.md) | diferenças em relação à versão Python |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | como compilar, testar e adicionar um modo |
-| [CHANGELOG.md](CHANGELOG.md) | histórico de versões |
+| [docs/USAGE.pt-BR.md](docs/USAGE.pt-BR.md) | referência completa da linha de comando e receitas |
+| [docs/ARCHITECTURE.pt-BR.md](docs/ARCHITECTURE.pt-BR.md) | organização do código e por que é rápido |
+| [docs/TESTING.pt-BR.md](docs/TESTING.pt-BR.md) | suíte de testes, fuzzing, benchmarks, cobertura |
+| [docs/MIGRATION.pt-BR.md](docs/MIGRATION.pt-BR.md) | diferenças em relação à versão Python |
+| [CONTRIBUTING.pt-BR.md](CONTRIBUTING.pt-BR.md) | como compilar, testar e adicionar um modo |
+| [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md) | histórico de versões |

@@ -1,6 +1,7 @@
 package main
 
-// Searching modes: path queries (-q) and text / regex search (--find, --grep).
+// Searching modes: path queries (-q), filters (--where) and text / regex
+// search (--find, --grep).
 
 import (
 	"bufio"
@@ -15,11 +16,10 @@ import (
 type qkind uint8
 
 const (
-	qKey    qkind = iota // .name  ["name"]
-	qIndex               // [3]
-	qAnyIdx              // [] [*]
-	qAny                 // .*
-	qRec                 // ..  (any depth)
+	qKey   qkind = iota // .name  ["name"]
+	qIndex              // [3]
+	qAny                // .*  []  [*]   (every child: array items and object members)
+	qRec                // ..  (any depth)
 )
 
 type qseg struct {
@@ -101,7 +101,7 @@ func parseQuery(s string) ([]qseg, error) {
 			i += end + 1
 			switch in {
 			case "", "*":
-				q = append(q, qseg{kind: qAnyIdx})
+				q = append(q, qseg{kind: qAny})
 			default:
 				n, err := strconv.Atoi(in)
 				if err != nil || n < 0 {
@@ -140,10 +140,6 @@ func qmatch(q []qseg, s []seg) bool {
 		if s[0].key != nil || s[0].idx != q[0].idx {
 			return false
 		}
-	case qAnyIdx:
-		if s[0].key != nil {
-			return false
-		}
 	}
 	return qmatch(q[1:], s[1:])
 }
@@ -153,24 +149,45 @@ type queryH struct {
 	w      *bufio.Writer
 	p      pathT
 	q      []qseg
+	where  []pred
 	m      []bool
 	hits   int
 	indent int
+	limit  int
+	raw    bool
+	silent bool             // count only
 	on     func(raw []byte) // optional: capture instead of print
 }
 
 func (h *queryH) emit(k Kind, raw []byte) {
+	for i := range h.where {
+		if !h.where[i].ok(raw) {
+			return
+		}
+	}
 	h.hits++
 	if h.on != nil {
 		h.on(raw)
 		return
 	}
+	if h.silent || (h.limit > 0 && h.hits > h.limit) {
+		return
+	}
 	w := h.w
-	if fancy {
+	if h.raw && k < KObj {
+		if k == KStr {
+			w.Write(unesc(raw[1 : len(raw)-1]))
+		} else {
+			w.Write(raw)
+		}
+		w.WriteByte('\n')
+		return
+	}
+	if fancy && !h.raw {
 		w.WriteString(P.Path)
 		w.Write(h.p.bytes())
 		w.WriteString(P.R)
-		if k >= KObj {
+		if k >= KObj && h.indent >= 0 {
 			w.WriteByte('\n')
 		} else {
 			w.WriteString(P.Punct + " = " + P.R)
@@ -203,32 +220,196 @@ func (h *queryH) Value(k Kind, key []byte, off, end int) {
 	h.p.adv()
 }
 
-func modeQuery(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	h := &queryH{d: src.data, w: w, q: cfg.q, indent: cfg.indent}
+func modeQuery(cfg *config, src *source, w *bufio.Writer) (string, error) {
+	indent := cfg.indent
+	if cfg.compact {
+		indent = -1
+	}
+	h := &queryH{d: src.data, w: w, q: cfg.q, where: cfg.where, indent: indent,
+		limit: cfg.limit, raw: cfg.raw, silent: cfg.count}
+	var recs []*vrec
+	if cfg.tally {
+		seen := map[string]*vrec{}
+		var buf []byte
+		h.on = func(raw []byte) {
+			if r, ok := seen[string(raw)]; ok {
+				r.n++
+				return
+			}
+			r := &vrec{k: KObj, n: 1}
+			switch {
+			case raw[0] == '"':
+				r.k, r.text = KStr, string(unesc(raw[1:len(raw)-1]))
+			case raw[0] == '{' || raw[0] == '[':
+				buf = appendCompact(buf[:0], raw)
+				r.text = string(buf)
+			default:
+				r.k, r.text = KNum, string(raw)
+			}
+			seen[string(raw)] = r
+			recs = append(recs, r)
+		}
+	}
 	if _, err := Parse(src.data, h); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s matches for %s", commas(int64(h.hits)), cfg.query), nil
+	cfg.matched += h.hits
+	if cfg.tally {
+		if cfg.count { // both flags: how many distinct values
+			fmt.Fprintf(w, "%d\n", len(recs))
+			return "", nil
+		}
+		renderTally(cfg, w, recs, false)
+		return fmt.Sprintf("%s distinct values · %s matches for %s", commas(int64(len(recs))), commas(int64(h.hits)), cfg.selText()), nil
+	}
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", h.hits)
+		return "", nil
+	}
+	if _, hidden := clip(h.hits, cfg.limit); hidden > 0 {
+		cfg.note("… %s more matches (raise -n to see them)", commas(int64(hidden)))
+	}
+	return fmt.Sprintf("%s matches for %s", commas(int64(h.hits)), cfg.selText()), nil
 }
 
-// selectRaw returns the raw values selected by the query (used by --table).
-func selectRaw(d []byte, q []qseg) ([][]byte, error) {
+// selectRaw returns the raw values selected by the query and filters.
+func selectRaw(d []byte, q []qseg, where []pred) ([][]byte, error) {
 	var out [][]byte
-	h := &queryH{d: d, q: q, on: func(raw []byte) { out = append(out, raw) }}
+	h := &queryH{d: d, q: q, where: where, on: func(raw []byte) { out = append(out, raw) }}
 	_, err := Parse(d, h)
 	return out, err
+}
+
+// ---------------------------------------------------------------- where
+
+// pred is one --where condition: PATH OP LITERAL, evaluated on each selected
+// value. The path is relative to that value.
+type pred struct {
+	src string
+	q   []qseg
+	op  string
+	lit string
+	num float64
+	isN bool
+	re  *regexp.Regexp
+}
+
+var whereOps = []string{"==", "!=", "<=", ">=", "~=", "<", ">", "="}
+
+func parseWhere(s string) (pred, error) {
+	p := pred{src: s}
+	at, op := -1, ""
+	for i := 0; i < len(s) && at < 0; i++ {
+		for _, o := range whereOps {
+			if strings.HasPrefix(s[i:], o) {
+				at, op = i, o
+				break
+			}
+		}
+	}
+	if at <= 0 {
+		return p, fmt.Errorf("invalid --where %q: expected PATH OP VALUE, with OP one of == != < <= > >= ~=", s)
+	}
+	q, err := parseQuery(strings.TrimSpace(s[:at]))
+	if err != nil {
+		return p, err
+	}
+	lit := strings.TrimSpace(s[at+len(op):])
+	if n := len(lit); n >= 2 {
+		if c := lit[0]; (c == '"' || c == '\'' || (c == '/' && op == "~=")) && lit[n-1] == c {
+			lit = lit[1 : n-1]
+		}
+	}
+	if op == "=" {
+		op = "=="
+	}
+	p.q, p.op, p.lit = q, op, lit
+	if f, err := strconv.ParseFloat(lit, 64); err == nil {
+		p.num, p.isN = f, true
+	}
+	if op == "~=" {
+		if p.re, err = regexp.Compile(lit); err != nil {
+			return p, fmt.Errorf("invalid --where regex: %v", err)
+		}
+	}
+	return p, nil
+}
+
+// ok reports whether the item satisfies the condition. A comparison holds
+// when any value at PATH satisfies it; != holds when none equals the literal.
+func (p *pred) ok(item []byte) bool {
+	vals, _ := selectRaw(item, p.q, nil)
+	if p.op == "!=" {
+		for _, v := range vals {
+			if p.cmp(v, "==") {
+				return false
+			}
+		}
+		return true
+	}
+	for _, v := range vals {
+		if p.cmp(v, p.op) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pred) cmp(raw []byte, op string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	text := string(raw)
+	isStr := raw[0] == '"'
+	if isStr {
+		text = string(unesc(raw[1 : len(raw)-1]))
+	}
+	if op == "~=" {
+		return p.re.MatchString(text)
+	}
+	if p.isN && !isStr {
+		if f, err := strconv.ParseFloat(text, 64); err == nil {
+			switch op {
+			case "==":
+				return f == p.num
+			case "<":
+				return f < p.num
+			case "<=":
+				return f <= p.num
+			case ">":
+				return f > p.num
+			case ">=":
+				return f >= p.num
+			}
+		}
+	}
+	switch op {
+	case "==":
+		return text == p.lit
+	case "<":
+		return text < p.lit
+	case "<=":
+		return text <= p.lit
+	case ">":
+		return text > p.lit
+	case ">=":
+		return text >= p.lit
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- find
 
 type findH struct {
-	d    []byte
-	w    *bufio.Writer
-	p    pathT
-	re   *regexp.Regexp
-	hits int
-	memo map[string]bool
-	lit  []byte // lower-case ASCII literal for the --find fast path
+	d     []byte
+	w     *bufio.Writer
+	p     pathT
+	re    *regexp.Regexp
+	hits  int
+	limit int
+	quiet bool // count only
+	memo  map[string]bool
+	lit   []byte // lower-case ASCII literal for the --find fast path
 }
 
 // containsFold reports whether b contains the lower-case ASCII pattern p,
@@ -300,10 +481,15 @@ func (h *findH) hl(text []byte, base string) {
 	w.WriteString(P.R)
 }
 
+// hit counts a match and reports whether it should be printed.
+func (h *findH) hit() bool {
+	h.hits++
+	return !h.quiet && (h.limit <= 0 || h.hits <= h.limit)
+}
+
 func (h *findH) Begin(k Kind, key []byte, off int) {
 	h.p.sel(key)
-	if h.keyHit(key) {
-		h.hits++
+	if h.keyHit(key) && h.hit() {
 		h.hl(h.p.bytes(), P.Path)
 		if k == KObj {
 			h.w.WriteString(P.Punct + " = {…}" + P.R + "\n")
@@ -330,8 +516,7 @@ func (h *findH) Value(k Kind, key []byte, off, end int) {
 	} else {
 		valHit = h.re.Match(body)
 	}
-	if keyHit || valHit {
-		h.hits++
+	if (keyHit || valHit) && h.hit() {
 		w := h.w
 		if keyHit {
 			h.hl(h.p.bytes(), P.Path)
@@ -353,10 +538,19 @@ func (h *findH) Value(k Kind, key []byte, off, end int) {
 	h.p.adv()
 }
 
-func modeFind(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	h := &findH{d: src.data, w: w, re: cfg.re, memo: make(map[string]bool, 64), lit: cfg.literal}
+func modeFind(cfg *config, src *source, w *bufio.Writer) (string, error) {
+	h := &findH{d: src.data, w: w, re: cfg.re, memo: make(map[string]bool, 64), lit: cfg.literal,
+		limit: cfg.limit, quiet: cfg.count}
 	if _, err := Parse(src.data, h); err != nil {
 		return "", err
+	}
+	cfg.matched += h.hits
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", h.hits)
+		return "", nil
+	}
+	if _, hidden := clip(h.hits, cfg.limit); hidden > 0 {
+		cfg.note("… %s more matches (raise -n to see them)", commas(int64(hidden)))
 	}
 	return fmt.Sprintf("%s matches for %q", commas(int64(h.hits)), cfg.pattern), nil
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode"
@@ -71,7 +72,7 @@ func (h *schemaH) Value(k Kind, key []byte, off, end int) {
 	n.types |= 1 << k
 	raw := h.d[off:end]
 	if n.sample == nil && k != KNull {
-		n.sample = raw
+		n.sample = sampleOf(raw)
 		n.sk = k
 	}
 	if k == KNum && !n.float && bytes.ContainsAny(raw, ".eE") {
@@ -79,12 +80,31 @@ func (h *schemaH) Value(k Kind, key []byte, off, end int) {
 	}
 }
 
-func inferSchema(d []byte) (*snode, error) {
-	h := &schemaH{d: d, root: &snode{}}
-	if _, err := Parse(d, h); err != nil {
-		return nil, err
+type schemaR struct {
+	cfg *config
+	w   *bufio.Writer
+	h   *schemaH
+}
+
+func (r *schemaR) add(src *source) error {
+	ds, err := docs(r.cfg, src)
+	if err != nil {
+		return err
 	}
-	return h.root, nil
+	for _, d := range ds {
+		r.h.d, r.h.st = d, r.h.st[:0]
+		if _, err := Parse(d, r.h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *schemaR) finish() (string, error) {
+	if r.cfg.mode == "gen" {
+		return renderGen(r.cfg, r.h.root, r.w)
+	}
+	return renderSchema(r.cfg, r.h.root, r.w)
 }
 
 type sline struct {
@@ -93,32 +113,68 @@ type sline struct {
 	opt  bool
 }
 
-func schemaLines(n *snode, path string, opt bool, out *[]sline) {
+// schemaLines lists the paths of the schema; maxDepth > 0 stops below that
+// level (the root is level 0, each member or "[]" adds one).
+func schemaLines(n *snode, path string, opt bool, depth, maxDepth int, out *[]sline) {
 	p := path
 	if p == "" {
 		p = "."
 	}
 	*out = append(*out, sline{p, n, opt})
+	if maxDepth > 0 && depth >= maxDepth {
+		return
+	}
 	for _, name := range n.order {
 		c := n.fields[name]
-		schemaLines(c, string(appendKeySel([]byte(path), []byte(name))), c.count < n.objs, out)
+		schemaLines(c, string(appendKeySel([]byte(path), []byte(name))), c.count < n.objs, depth+1, maxDepth, out)
 	}
 	if n.elem != nil {
 		ep := path + "[]"
 		if path == "" {
 			ep = ".[]" // jq style: the root array's items
 		}
-		schemaLines(n.elem, ep, false, out)
+		schemaLines(n.elem, ep, false, depth+1, maxDepth, out)
 	}
 }
 
-func modeSchema(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	root, err := inferSchema(src.data)
-	if err != nil {
-		return "", err
+// kindsOf lists the type names in a bitmask, in display order.
+func kindsOf(mask uint8) []string {
+	_, plain := typesOf(mask)
+	if plain == "" {
+		return []string{}
 	}
+	return strings.Split(plain, "|")
+}
+
+func renderSchema(cfg *config, root *snode, w *bufio.Writer) (string, error) {
 	var lines []sline
-	schemaLines(root, "", false, &lines)
+	schemaLines(root, "", false, 0, cfg.depth, &lines)
+	all := len(lines)
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", all)
+		return "", nil
+	}
+	show, hidden := clip(all, cfg.limit)
+	lines = lines[:show]
+	if hidden > 0 {
+		cfg.note("… %s more paths (raise -n to see them)", commas(int64(hidden)))
+	}
+	if cfg.jsonOut {
+		type row struct {
+			Path     string   `json:"path"`
+			Types    []string `json:"types"`
+			Count    int      `json:"count"`
+			Optional bool     `json:"optional"`
+		}
+		rows := make([]row, len(lines))
+		for i, l := range lines {
+			rows[i] = row{l.path, kindsOf(l.n.types), l.n.count, l.opt}
+		}
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return "", enc.Encode(rows)
+	}
 	if !fancy {
 		for _, l := range lines {
 			_, pt := typesOf(l.n.types)
@@ -159,7 +215,7 @@ func modeSchema(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string,
 		}
 		w.WriteByte('\n')
 	}
-	return fmt.Sprintf("%s paths  %s(? = optional field)%s", commas(int64(len(lines))), P.Warn, P.D), nil
+	return fmt.Sprintf("%s paths  %s(? = optional field)%s", commas(int64(all)), P.Warn, P.D), nil
 }
 
 // ---------------------------------------------------------------- codegen
@@ -364,11 +420,7 @@ func generate(root *snode, lang string) string {
 	return strings.Join(parts, "\n")
 }
 
-func modeGen(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	root, err := inferSchema(src.data)
-	if err != nil {
-		return "", err
-	}
+func renderGen(cfg *config, root *snode, w *bufio.Writer) (string, error) {
 	code := generate(root, cfg.gen)
 	if !fancy {
 		w.WriteString(code)

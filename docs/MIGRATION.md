@@ -1,5 +1,7 @@
 # Migrating from v1 (Python) to v2 (Go)
 
+> 🇧🇷 [Versão em português](MIGRATION.pt-BR.md)
+
 v2 is a rewrite, but it was written to be a drop-in replacement: **every v1 command line is still valid**. The original script is kept in [`legacy/`](../legacy/) for reference.
 
 ## Command equivalence
