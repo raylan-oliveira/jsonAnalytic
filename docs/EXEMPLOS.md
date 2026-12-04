@@ -582,7 +582,7 @@ O repositório traz uma lista pronta em [`examples/list_jsons.txt`](../examples/
 | Tenho muitas URLs | `cat lista.txt \| ja -p` | Hacker News |
 | Quero levar para planilha | `--csv > arquivo.csv` | BrasilAPI |
 
-A referência completa de cada opção está em [USAGE.md](USAGE.md).
+A referência completa de cada opção está em [USAGE.pt-BR.md](USAGE.pt-BR.md).
 
 ### Outras APIs públicas para experimentar
 

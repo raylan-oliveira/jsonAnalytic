@@ -1,5 +1,7 @@
 # Changelog
 
+> 🇧🇷 [Versão em português](CHANGELOG.pt-BR.md)
+
 ## 2.0.0 — 2026-12-03
 
 Complete rewrite in Go. The Python implementation moved to `legacy/`.
@@ -15,7 +17,7 @@ Complete rewrite in Go. The Python implementation moved to `legacy/`.
 - Syntax errors with line, column and a source snippet; meaningful exit codes.
 - Test suite (93.8 % coverage), fuzz target and benchmarks.
 - Build scripts for Windows, Linux and macOS (amd64 and arm64).
-- Documentation: usage reference, architecture, testing, migration guide, Portuguese readme.
+- Documentation in English and Portuguese: usage reference, architecture, testing, migration guide, tour of public APIs.
 
 ### Changed
 

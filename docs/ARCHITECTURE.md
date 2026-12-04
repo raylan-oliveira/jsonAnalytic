@@ -1,5 +1,7 @@
 # Architecture
 
+> 🇧🇷 [Versão em português](ARCHITECTURE.pt-BR.md)
+
 jsonAnalytic is a single Go package (`package main`) with no third-party dependencies. This document explains how it is organised and where the speed comes from.
 
 ## The big idea: no DOM
@@ -103,4 +105,4 @@ To draw `├─` versus `└─`, and to print `users [4]` before the children, 
 2. Write `func modeX(cfg *config, src *source, w *bufio.Writer, cb *cacheBuf) (summary string, err error)`.
 3. Register it in the `modes` map and add its flag in `parseArgs` and `helpText` (`main.go`).
 4. Add an end-to-end test in `cli_test.go`, a line in the fuzz target and, if it is hot, a benchmark.
-5. Document it in `docs/USAGE.md`.
+5. Document it in `docs/USAGE.md` and `docs/USAGE.pt-BR.md`.

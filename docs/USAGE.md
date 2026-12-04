@@ -1,5 +1,7 @@
 # jsonAnalytic — usage reference
 
+> 🇧🇷 [Versão em português](USAGE.pt-BR.md)
+
 ```
 ja [options] <file | glob | URL | -> ...
 cat list.txt | ja -p [options]
@@ -9,8 +11,8 @@ Run `ja --help` for a coloured summary. This document describes every option in 
 
 - [Inputs](#inputs)
 - [Modes](#modes)
-  - [keys](#keys-default) · [values](#values--k) · [tree](#tree--t) · [stats](#stats--s) · [schema](#schema--s-1) · [flat](#flat--f)
-  - [query](#query--q) · [find / grep](#find--f-and-grep--g) · [table / csv](#table--t-1-and-csv) · [pretty / minify](#pretty-and-minify)
+  - [keys](#keys-default) · [values](#values--k) · [tree](#tree--t) · [stats](#stats--s) · [schema](#schema--s) · [flat](#flat--f)
+  - [query](#query--q) · [find / grep](#find--f-and-grep--g) · [table / csv](#table--t-and-csv) · [pretty / minify](#pretty-and-minify)
   - [codegen](#code-generation---gen) · [diff](#diff--d)
 - [The cache file](#the-cache-file--c)
 - [Templates](#templates--rk-and--rv)
@@ -207,6 +209,8 @@ Columns are the union of the members of all rows, in order of first appearance. 
 | `-n N` | stop after N rows (the summary still reports the total) |
 
 In the table view nested values are summarised (`{2}`, `[3]`), numbers are right-aligned, long cells are shortened and, on a terminal, columns shrink or are hidden to fit the window width (the summary tells you how many were hidden). In CSV nothing is shortened and nested values are written as compact JSON.
+
+With several inputs, each one produces its own table.
 
 ### pretty and minify
 

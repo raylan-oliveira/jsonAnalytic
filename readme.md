@@ -196,4 +196,4 @@ Every v1 command line still works — `-i`, `-p`, `-k`, `-c`, `-rk`, `-rv` and t
 | [docs/MIGRATION.md](docs/MIGRATION.md) | differences from the Python version |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | how to build, test and add a new mode |
 | [CHANGELOG.md](CHANGELOG.md) | release history |
-| [readme.pt-BR.md](readme.pt-BR.md) | this page in Portuguese |
+| [readme.pt-BR.md](readme.pt-BR.md) | this page in Portuguese; every document above also has a `.pt-BR.md` version |

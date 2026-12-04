@@ -1,5 +1,7 @@
 # Testing
 
+> 🇧🇷 [Versão em português](TESTING.pt-BR.md)
+
 The whole suite uses only Go's standard `testing` package.
 
 ## Running
