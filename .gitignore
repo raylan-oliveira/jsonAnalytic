@@ -1,0 +1,14 @@
+# binaries
+/ja
+/ja.exe
+/jsonAnalytic
+/jsonAnalytic.exe
+/dist/
+
+# cache files produced by -c
+*_cache.json
+
+# Go
+*.test
+*.out
+*.prof
