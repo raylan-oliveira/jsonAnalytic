@@ -1,0 +1,20 @@
+{
+  "store": "Mercado Central",
+  "open": true,
+  "rating": 4.7,
+  "owner": null,
+  "address": { "city": "Fortaleza", "state": "CE", "geo": { "lat": -3.7319, "lng": -38.5267 } },
+  "tags": ["food", "local", "24h"],
+  "users": [
+    { "id": 1, "name": "Ana", "email": "ana@example.com", "active": true, "roles": ["admin", "dev"], "url": "https://example.com/ana" },
+    { "id": 2, "name": "Bruno", "email": "bruno@example.com", "active": false, "roles": ["dev"], "url": "https://example.com/bruno", "nickname": "bru" },
+    { "id": 3, "name": "Carla", "email": null, "active": true, "roles": [], "url": "https://example.com/carla" },
+    { "id": 4, "name": "Ana", "email": "ana2@example.com", "active": true, "roles": ["ops"], "url": "https://example.com/ana2" }
+  ],
+  "products": [
+    { "sku": "A-100", "name": "Café \"Especial\"", "price": 32.5, "stock": 120, "dims": { "w": 10, "h": 20 } },
+    { "sku": "B-200", "name": "Açúcar\tMascavo", "price": 12, "stock": 0, "dims": { "w": 8, "h": 15 } },
+    { "sku": "C-300", "name": "Chá 🍵 Verde", "price": 18.9, "stock": 45, "dims": null }
+  ],
+  "meta": { "generated at": "2026-12-03T21:00:00Z", "version": 2, "empty": {}, "none": [] }
+}
