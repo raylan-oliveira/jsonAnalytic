@@ -45,8 +45,8 @@ Windows 11, Go 1.27, Core i5 de 12ª geração:
 | `go vet .` | limpo |
 | `go test .` | passa |
 | `go test -race .` | passa |
-| Cobertura de instruções | 93,8 % |
-| Fuzzing, 40 s | 773 647 execuções, nenhuma falha |
+| Cobertura de instruções | 94,1 % |
+| Fuzzing | 773 647 execuções em 40 s na 2.0.0, mais uma rodada de 20 s na 2.1.0; nenhuma falha |
 | Compilação cruzada | windows, linux e darwin compilam |
 
 ## O que é testado
@@ -77,6 +77,28 @@ Estes testes chamam `run()` — o ponto de entrada real do programa — com argu
 | Entradas | `TestHTTP` (servidor de teste local: cabeçalhos personalizados, user agent, 12 downloads em paralelo relatados em ordem, HTTP 404, resposta que não é JSON), `TestGlobAndMultipleInputs` |
 | Erros | `TestErrors` (posição, trecho e marcador; uma entrada ruim não interrompe as outras), `TestArgErrors` (toda linha de comando inválida sai com código 2) |
 | Apresentação | `TestColorModes` (as cores nunca alteram o texto; `NO_COLOR`), `TestFancyLayouts` (todos os modos renderizados com cores ligadas), `TestStyleHelpers` (formatação de números, largura de texto com caracteres CJK e combinantes, corte, barras), `TestHelpAndVersion` |
+
+### Contagem, filtro, pastas, mesclagem — `features_test.go`
+
+| Teste | O que ele prova |
+|-------|-----------------|
+| `TestCount` | `--count` imprime um número em todos os modos; um array selecionado é um valor, os itens dele são vários |
+| `TestTally` | `--tally` para `-q`, `-k` e a lista de chaves; ordenação, `-n`, contêineres; a diferença entre `-k` (qualquer profundidade) e um caminho (posição exata) |
+| `TestLimitEverywhere` | `-n` em chaves, valores, consulta, busca, plano e esquema, cada um com o seu aviso no stderr; `--quiet` o silencia |
+| `TestRawAndCompact` | `--raw` decodifica strings e deixa contêineres em JSON; `--jsonl` dá um valor por linha |
+| `TestWhere` | os sete operadores, aspas, números contra texto, `null`/`true`/`false`, campos ausentes, arrays aninhados, condições repetidas, `--where` sem `-q` e quatro condições malformadas |
+| `TestSelectionScopesOtherModes` | `-q` restringindo `-k`, `-S`, `-t`, `-s` e `--gen` |
+| `TestAnyChildWorksOnObjects` | `[]` percorre membros de objeto como no jq, e `*` nunca casa mais de um nível |
+| `TestSchemaDepthAndJSON` | `-S -D`, e `-S --json` relido, incluindo um campo com dois tipos |
+| `TestDiffAlignsScalarArrays` | inserção e remoção no meio de um array, troca no lugar, arrays de objetos, `--brief`, `--exit-code`, arrays na raiz e vazios |
+| `TestDiffLargeArraysFallBackToPositions` | arrays grandes demais para alinhar ainda são comparados corretamente |
+| `TestExitCodeForSearches` | `--exit-code` para `-q` e `-F` |
+| `TestFolderInput` | pasta como entrada, `-R`, pastas em lista do stdin, arquivos de cache ignorados, pasta vazia |
+| `TestMerge` | valores, tally, contagem, chaves, tabela, esquema, estatísticas e geração de código mesclados; `-q` aplicado por entrada |
+| `TestMergeSkipsBrokenInputs` | um arquivo truncado não contribui com nada na saída mesclada; a linha final de veredito |
+| `TestManyInputsKeepOrder` | 60 arquivos com 1, 2 e 16 cargas paralelas sempre saem em ordem |
+| `TestGzipAndUTF16` | arquivos gzip (também pelo stdin e em varredura de pasta), UTF-16 LE e BE, um gzip corrompido |
+| `TestFormatHints` | a linha `hint:` para ZIP, Zstandard, bzip2 e HTML |
 
 Detalhes que valem nota:
 

@@ -561,7 +561,13 @@ cat hn.txt | ja -p -c --quiet
 ja _stdin_cache.json -k title score
 ```
 
-**Limitação a conhecer:** cada URL da lista é tratada como um documento separado. Por isso `-T` com várias entradas desenha uma tabela por entrada, em vez de uma tabela única com todas. Para valores (`-k`), chaves e busca isso não faz diferença.
+Por padrão cada URL da lista é tratada como um documento separado. Acrescente `-m` para mesclar tudo — por exemplo, uma tabela única com as oito notícias:
+
+```bash
+cat hn.txt | ja -p -m -T -k score title
+```
+
+O mesmo `-m` serve para uma pasta inteira de arquivos: `ja ./dados -k url -m` lista cada URL distinta encontrada em qualquer JSON da pasta.
 
 O repositório traz uma lista pronta em [`examples/list_jsons.txt`](../examples/list_jsons.txt), herdada da v1. Ela é antiga e não foi conferida para este documento, então parte daquelas APIs pode ter saído do ar; o `ja` avisa quais falharam e segue com as demais.
 
@@ -580,6 +586,9 @@ O repositório traz uma lista pronta em [`examples/list_jsons.txt`](../examples/
 | Preciso dos tipos para programar | `--gen ts` / `--gen go` | Nobel |
 | O que mudou entre duas respostas? | `-d outra` | Open-Meteo |
 | Tenho muitas URLs | `cat lista.txt \| ja -p` | Hacker News |
+| Tenho uma pasta cheia de JSONs | `ja ./pasta -k campo -m` | — |
+| Quantos existem? Quantos de cada? | `--count` e `--tally` | — |
+| Só os itens que atendem a uma condição | `-q ".itens[]" -w "campo>10"` | — |
 | Quero levar para planilha | `--csv > arquivo.csv` | BrasilAPI |
 
 A referência completa de cada opção está em [USAGE.pt-BR.md](USAGE.pt-BR.md).

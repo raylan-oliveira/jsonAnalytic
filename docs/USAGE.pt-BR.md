@@ -3,7 +3,7 @@
 > 🇺🇸 [English version](USAGE.md)
 
 ```
-ja [opções] <arquivo | glob | URL | -> ...
+ja [opções] <arquivo | pasta | glob | URL | -> ...
 cat lista.txt | ja -p [opções]
 ```
 
@@ -14,6 +14,8 @@ Rode `ja --help` para um resumo colorido (em inglês). Este documento descreve c
   - [chaves](#chaves-padrão) · [valores](#valores--k) · [árvore](#árvore--t) · [estatísticas](#estatísticas--s) · [esquema](#esquema--s-maiúsculo) · [plano](#plano--f)
   - [consulta](#consulta--q) · [busca e grep](#busca--f-maiúsculo-e-grep--g) · [tabela e csv](#tabela--t-maiúsculo-e-csv) · [pretty e minify](#pretty-e-minify)
   - [geração de código](#geração-de-código---gen) · [diff](#diff--d)
+- [Contar, limitar e filtrar](#contar-limitar-e-filtrar)
+- [Pastas e mesclagem](#pastas-e-mesclagem)
 - [O arquivo de cache](#o-arquivo-de-cache--c)
 - [Modelos](#modelos--rk-e--rv)
 - [Cores e saída](#cores-e-saída)
@@ -32,6 +34,7 @@ Tudo o que não é opção é uma entrada. `-i` / `--input` é aceito por compat
 | Arquivo | `ja data.json` | lido inteiro para a memória |
 | Vários arquivos | `ja a.json b.json` | processados em ordem, cada um com seu cabeçalho |
 | Glob | `ja "logs/*.json"` | expandido pelo próprio `ja`, então funciona também no `cmd.exe` e no PowerShell |
+| Pasta | `ja ./dados` | todos os arquivos JSON dela, em ordem alfabética; `-R` inclui as subpastas (veja [Pastas e mesclagem](#pastas-e-mesclagem)) |
 | URL | `ja https://api.example.com/items` | `http://` ou `https://`; enviada com um `User-Agent` de navegador |
 | JSON direto no stdin | `curl -s URL \| ja -t` | detectado automaticamente; `-p` ou `-` tornam explícito |
 | Lista no stdin | `cat lista.txt \| ja -p` | um arquivo, glob ou URL por linha; linhas em branco e `# comentários` são ignorados |
@@ -40,7 +43,7 @@ Tudo o que não é opção é uma entrada. `-i` / `--input` é aceito por compat
 
 Como o stdin é interpretado: se começa com `{`, `[` ou `"` — ou é um escalar JSON válido — é um documento JSON chamado `stdin`; caso contrário, cada linha é tratada como o nome de uma entrada.
 
-Entradas com vários documentos funcionam em todos os modos: **JSON Lines** (`.jsonl`, `.ndjson`) e JSON concatenado são lidos como uma sequência de valores de raiz. A marca de ordem de bytes (BOM) do UTF-8 é ignorada.
+Entradas com vários documentos funcionam em todos os modos: **JSON Lines** (`.jsonl`, `.ndjson`) e JSON concatenado são lidos como uma sequência de valores de raiz. A marca de ordem de bytes (BOM) do UTF-8 é ignorada. Entrada compactada com gzip (`dados.json.gz`) é descompactada automaticamente, e texto UTF-16 com BOM — o que o Windows PowerShell 5 grava com `>` — é convertido.
 
 ### Opções de HTTP
 
@@ -48,9 +51,9 @@ Entradas com vários documentos funcionam em todos os modos: **JSON Lines** (`.j
 |-------|-------------|
 | `-H, --header 'Nome: valor'` | adiciona um cabeçalho à requisição; repita para vários |
 | `--timeout SEG` | tempo limite por requisição, padrão 30 |
-| `-j, --jobs N` | quantas URLs baixar ao mesmo tempo, padrão 8 |
+| `-j, --jobs N` | quantas entradas carregar em paralelo, à frente da que está sendo processada; padrão 8 |
 
-Todas as entradas começam a carregar imediatamente e em paralelo; os resultados continuam sendo impressos na ordem em que você informou. Uma resposta com status 400 ou maior é relatada como erro.
+As entradas são carregadas em paralelo, algumas à frente da que está sendo processada, e liberadas assim que são lidas — então uma pasta com milhares de arquivos nunca fica inteira na memória. Os resultados continuam sendo impressos na ordem em que você informou. Uma resposta com status 400 ou maior é relatada como erro.
 
 ```bash
 ja https://api.example.com/me -H "Authorization: Bearer TOKEN" -t
@@ -61,6 +64,8 @@ ja https://api.example.com/me -H "Authorization: Bearer TOKEN" -t
 ## Modos
 
 Cada execução roda exatamente um modo. Sem opção de modo, o `ja` lista as chaves; só com `-k`, lista valores; só com `-q`, imprime o resultado da consulta.
+
+Quando `-q` (ou `--where`) é combinado com `-k`, `-S`, `-s`, `-t`, `-T`, `--csv` ou `--gen`, esse modo olha apenas os valores selecionados: `ja data.json -q '.users[]' -S` é o esquema de um usuário.
 
 ### chaves (padrão)
 
@@ -73,6 +78,7 @@ Lista cada nome de membro distinto encontrado em qualquer lugar do documento, na
 - No terminal você recebe uma tabela: chave, número de ocorrências, uma barra, os tipos vistos para aquela chave e um valor de exemplo.
 - Em pipe, sai exatamente uma chave por linha — como na v1.
 - `--sort name` ou `--sort count` mudam a ordem.
+- `--count` imprime só o número de chaves únicas; `--tally` imprime `chave<TAB>ocorrências`; `-n N` mostra as N primeiras.
 - `-rk MODELO` formata cada chave do seu jeito (veja [Modelos](#modelos--rk-e--rv)).
 
 ### valores (`-k`)
@@ -88,6 +94,8 @@ Imprime os valores **únicos** das chaves informadas, onde quer que apareçam no
 - `-I` faz o casamento de chaves ignorar maiúsculas e minúsculas.
 - Com várias chaves (ou um glob), a visão de terminal prefixa cada valor com a chave: `name │ Ana`.
 - `-rv MODELO` formata cada valor do seu jeito.
+- `--count` imprime quantos valores únicos existem; `--tally` imprime `valor<TAB>ocorrências` (ordene com `--sort count`); `-n N` limita a lista.
+- `-k` procura a chave **em qualquer profundidade**. Para contar um campo em uma posição exata, use um caminho: `-q '.packages[].type' --tally`.
 
 ### árvore (`-t`)
 
@@ -99,6 +107,7 @@ Desenha o documento como árvore. Os contêineres mostram o tamanho (`users [4]`
 
 - `-D N` / `--depth N` recolhe tudo abaixo do nível N para `{…n}` / `[…n]`.
 - Strings com mais de 120 bytes são encurtadas, com o tamanho total indicado: `"Lorem ipsum…" (4.2 KB)`.
+- `-q CAMINHO -t` desenha só a parte selecionada.
 
 ### estatísticas (`-s`)
 
@@ -131,6 +140,12 @@ PATH                    TYPES            COUNT  SAMPLE
 
 Um `?` no final marca um campo ausente em alguns dos objetos daquela posição (campo opcional). Em pipe, a saída é separada por tabulação: `caminho<TAB>tipos<TAB>contagem`. `--paths` é um sinônimo.
 
+- `-D N` para na profundidade N — essencial em documentos com milhares de chaves dinâmicas, em que o esquema completo tem uma linha por chave.
+- `--json` imprime um array de objetos `{"path", "types", "count", "optional"}`, pronto para outro programa.
+- `-n N` limita o número de linhas; `--count` imprime quantos caminhos existem.
+
+Uma posição que guarda valores de tipos diferentes lista todos eles (`string|null`); na forma JSON, `types` é um array.
+
 ### plano (`-f`)
 
 ```bash
@@ -146,7 +161,7 @@ Uma linha por valor folha, com o caminho exato:
 .meta.empty = {}
 ```
 
-Os valores ficam em formato JSON. Objetos e arrays vazios contam como folhas. Os caminhos usam a mesma sintaxe do `-q`, então dá para copiar um direto para uma consulta. Este formato é ideal para `grep`, `sort`, `diff` e companhia.
+Os valores ficam em formato JSON. Objetos e arrays vazios contam como folhas. `-n N` limita as linhas e `--count` imprime quantas folhas existem. Os caminhos usam a mesma sintaxe do `-q`, então dá para copiar um direto para uma consulta. Este formato é ideal para `grep`, `sort`, `diff` e companhia.
 
 ### consulta (`-q`)
 
@@ -162,13 +177,26 @@ Seleciona valores por caminho. A sintaxe é um subconjunto pequeno e previsível
 | `.name` | o membro `name` (o ponto inicial é opcional) |
 | `.["chave estranha"]` ou `['chave estranha']` | membro cujo nome não é um identificador simples |
 | `[3]` | item 3 do array (começa em zero) |
-| `[]` ou `[*]` | todos os itens do array |
-| `.*` | todos os filhos, membros ou itens |
+| `[]`, `[*]` ou `.*` | todos os filhos, **um nível abaixo**: os itens de um array ou os membros de um objeto |
 | `..` | qualquer profundidade: `..id` encontra todo `id` do documento |
 
 Exemplos: `.users[0]`, `.users[].address.city`, `..price`, `.*.name`, `.[0]` (primeiro item de um array na raiz).
 
 Cada resultado é impresso como JSON (`--indent N` controla a indentação, padrão 2). No terminal, cada resultado vem precedido do seu caminho concreto. `-q` também combina com `--table` e `--csv` para escolher o que vai para a tabela.
+
+| Opção | Efeito |
+|-------|--------|
+| `--count` | imprime só o número de resultados |
+| `--tally` | imprime cada valor distinto com o número de vezes em que foi selecionado |
+| `-r, --raw` | imprime strings sem aspas nem escapes (objetos e arrays continuam em JSON) |
+| `--compact`, `--jsonl` | um valor JSON compacto por linha |
+| `-n N` | no máximo N resultados |
+| `-w, --where` | mantém só os resultados que satisfazem uma condição (veja [Contar, limitar e filtrar](#contar-limitar-e-filtrar)) |
+| `--exit-code` | sai com status 1 quando nada casa |
+
+`.a` seleciona **um** valor (o próprio array); `.a[]` seleciona os itens dele. Então `-q .a --count` imprime `1` e `-q '.a[]' --count` imprime o número de itens. Nunca conte linhas da saída — um valor pode ocupar várias.
+
+Um `*` ou `[]` nunca atravessa mais de um nível; use `..` quando quiser qualquer profundidade.
 
 ### busca (`-F` maiúsculo) e grep (`-g`)
 
@@ -184,6 +212,8 @@ Procuram **nas chaves e nos valores escalares**. `-F` é uma busca de texto simp
 
 - Quando uma chave casa e o valor dela é um contêiner, a linha mostra `{…}` ou `[…]`.
 - O padrão é comparado com o texto JSON bruto das strings (as sequências de escape não são decodificadas), sem as aspas em volta.
+- `--count` imprime o número de resultados, `-n N` limita, `--exit-code` sai com status 1 quando não há nenhum.
+- Ignorar maiúsculas é `-I` (maiúsculo). `-i` é a opção de entrada, então `-g -i texto` procura o texto `-i`.
 
 ### tabela (`-T` maiúsculo) e csv
 
@@ -210,7 +240,7 @@ As colunas são a união dos membros de todas as linhas, na ordem em que aparece
 
 Na tabela, valores aninhados são resumidos (`{2}`, `[3]`), números são alinhados à direita, células longas são encurtadas e, no terminal, as colunas encolhem ou são ocultadas para caber na largura da janela (o resumo diz quantas foram ocultadas). No CSV nada é encurtado e os valores aninhados saem como JSON compacto.
 
-Com várias entradas, cada uma gera a sua própria tabela.
+Com várias entradas, cada uma gera a sua própria tabela; acrescente `-m` para ter uma tabela única com todas.
 
 ### pretty e minify
 
@@ -256,7 +286,116 @@ Compara dois documentos folha a folha, ignorando formatação e ordem dos membro
 + .new[0] = 1
 ```
 
-`~` alterado, `-` só no primeiro documento, `+` só no segundo. O segundo documento também pode ser uma URL. Arrays são comparados por posição. Os valores são comparados como estão escritos, então `1` e `1.0` são relatados como diferentes.
+`~` alterado, `-` só no primeiro documento, `+` só no segundo. O segundo documento também pode ser uma URL. Os valores são comparados como estão escritos, então `1` e `1.0` são relatados como diferentes.
+
+Arrays de valores simples (listas de enum, tags) são alinhados antes da comparação, então um valor inserido no meio aparece como uma única linha `+`, em vez de deslocar todas as posições seguintes. Arrays que contêm objetos ou outros arrays são comparados posição por posição.
+
+- `--brief` imprime só os totais: `20 changed · 5223 added · 6 removed · 69019 unchanged`.
+- `--exit-code` faz o status de saída ser 1 quando os documentos diferem.
+
+---
+
+## Contar, limitar e filtrar
+
+Estas opções funcionam do mesmo jeito em todos os modos em que fazem sentido.
+
+### `--count` — quantos?
+
+Imprime um único número e mais nada:
+
+| Comando | O número é |
+|---------|------------|
+| `ja f.json --count` | chaves únicas |
+| `ja f.json -k type --count` | valores únicos de `type` |
+| `ja f.json -q '.items[]' --count` | valores selecionados pelo caminho |
+| `ja f.json -F texto --count` | resultados da busca |
+| `ja f.json -f --count` | folhas |
+| `ja f.json -S --count` | caminhos do esquema |
+| `ja f.json -q .items -T --count` | linhas da tabela |
+
+Sem resultado, sai `0` e status 0.
+
+### `--tally` — quantos de cada?
+
+Imprime `valor<TAB>contagem`, uma linha por valor distinto. Substitui o `sort | uniq -c`, que não existe no Windows.
+
+```bash
+ja examples/sample.json -q ".users[].name" --tally --sort count
+```
+
+```
+Ana     2
+Bruno   1
+Carla   1
+```
+
+- Com `-q`: os valores selecionados pelo caminho (uma posição exata).
+- Com `-k`: os valores daquela chave em qualquer profundidade; com várias chaves, a chave vem primeiro (`chave<TAB>valor<TAB>contagem`).
+- Sem modo: `chave<TAB>ocorrências`.
+- `--sort count` põe os mais frequentes primeiro, `--sort name` ordena alfabeticamente, `-n N` mantém os N primeiros.
+- `--tally --count` imprime o número de valores distintos.
+
+### `-n N` — no máximo N
+
+Limita os itens mostrados: chaves, valores, resultados de consulta, resultados de busca, linhas do modo plano, caminhos do esquema, linhas de tabela e as chaves mais frequentes do `--stats`. Quando algo fica de fora, um aviso vai para o stderr (`… 120 more keys (raise -n to see them)`); `--quiet` o silencia. Por padrão não há limite.
+
+### `--where` — manter só o que casa
+
+```bash
+ja data.json -q ".users[]" -w "active==true" -w "age>=18" -T
+```
+
+Uma condição é `CAMINHO OP VALOR`:
+
+- `CAMINHO` é relativo a cada valor selecionado e usa a mesma sintaxe do `-q` (`name`, `address.city`, `tags[]`).
+- `OP` é um de `==` `!=` `<` `<=` `>` `>=` `~=` (expressão regular). Um `=` sozinho significa `==`.
+- `VALOR` pode vir entre aspas. Números são comparados como números, o resto como texto; `true`, `false` e `null` são escritos assim mesmo.
+
+Regras:
+
+- Repita `--where` para exigir várias condições (E lógico).
+- Se o `CAMINHO` alcança vários valores (`tags[]==x`), a condição vale quando **algum** deles a satisfaz.
+- `!=` vale quando **nenhum** valor no caminho é igual ao literal — inclusive quando o campo não existe.
+- Sem `-q`, `--where` filtra os itens do array da raiz.
+- Ele restringe todo modo construído sobre uma seleção: `-k`, `--tally`, `--count`, `-T`, `--csv`, `-S`, `-s`, `--gen`.
+
+Isto não é, de propósito, uma linguagem de programação: não há funções, nem `and`/`or` aninhados, nem variáveis. Quando precisar disso, encadeie `--jsonl` com o `jq`.
+
+---
+
+## Pastas e mesclagem
+
+Uma pasta é uma entrada como qualquer outra:
+
+```bash
+ja ./dados -k url
+```
+
+Ela representa todos os arquivos cujo nome termina em `.json`, `.jsonl`, `.ndjson` ou `.geojson` (ou um desses mais `.gz`), em ordem alfabética. `-R` também desce nas subpastas. Arquivos chamados `*_cache.json` são ignorados, para que os caches gravados por `-c` nunca sejam contados duas vezes; ainda dá para indicar um deles explicitamente.
+
+Por padrão cada entrada é relatada separadamente. **`-m` / `--merge` trata todas as entradas como um documento só**:
+
+```bash
+ja ./dados -k url -m
+```
+
+imprime cada `url` distinta encontrada em qualquer arquivo da pasta, uma vez só. A mesclagem vale para os modos que resumem:
+
+| Modo | Com `-m` |
+|------|----------|
+| lista de chaves | uma lista de chaves únicas, com as contagens somadas |
+| `-k` | uma lista sem repetição (ou um `--tally`) para todas as entradas |
+| `-s` | um painel só, com o número de arquivos |
+| `-S`, `--gen` | um esquema só: um campo ausente em alguns arquivos é marcado como opcional |
+| `-T`, `--csv` | uma tabela com as linhas de todas as entradas |
+
+Os outros modos (`-t`, `-f`, `-q`, `-F`, `-g`, `--pretty`, `-d`) continuam relatando entrada por entrada.
+
+`-m` funciona com qualquer forma de informar várias entradas — pastas, globs, vários nomes, uma lista no stdin — e pode ser combinado com `-q`/`--where`, que são aplicados a cada entrada antes da mesclagem. Um arquivo que não pode ser lido fica totalmente de fora e é relatado no final:
+
+```
+12 inputs: 11 ok · 1 failed (tokenizer.json)
+```
 
 ---
 
@@ -312,6 +451,8 @@ Como na v1, **nenhuma quebra de linha é acrescentada automaticamente** — incl
 - `--quiet` remove o cabeçalho por entrada e a linha de resumo.
 - Quando várias entradas são processadas sem cores, uma linha `Input: <nome>` é escrita no **stderr** antes de cada uma, e o stdout fica limpo.
 - Erros e mensagens do cache sempre vão para o stderr.
+- Quando `-n` corta a saída, um aviso como `… 120 more keys (raise -n to see them)` vai para o stderr.
+- Com várias entradas, uma linha final como `12 inputs: 11 ok · 1 failed (bad.json)` vai para o stderr sempre que alguma entrada falha.
 
 ---
 
@@ -319,8 +460,8 @@ Como na v1, **nenhuma quebra de linha é acrescentada automaticamente** — incl
 
 | Código | Significado |
 |--------|-------------|
-| 0 | tudo deu certo |
-| 1 | pelo menos uma entrada não pôde ser lida, baixada ou interpretada (as outras foram processadas mesmo assim) |
+| 0 | tudo deu certo — não encontrar nada não é erro, a menos que `--exit-code` seja usado |
+| 1 | pelo menos uma entrada não pôde ser lida, baixada ou interpretada (as outras foram processadas mesmo assim); ou, com `--exit-code`, uma consulta/busca não achou nada ou um diff achou diferenças |
 | 2 | linha de comando inválida, ou nenhuma entrada |
 
 Erros de sintaxe mostram a posição exata e a linha problemática:
@@ -330,6 +471,8 @@ Erros de sintaxe mostram a posição exata e a linha problemática:
   │   "x": 3}
   │      ^
 ```
+
+Quando os primeiros bytes parecem um arquivo ZIP, Zstandard ou bzip2, ou HTML, uma linha extra `hint:` avisa.
 
 ---
 
@@ -348,6 +491,24 @@ Tudo o que o `encoding/json` do Go aceita é aceito pelo `ja` (isso é garantido
 ---
 
 ## Receitas
+
+Todas as URLs citadas em qualquer JSON de uma pasta:
+
+```bash
+ja ./dados -k url -m
+```
+
+Quantos pedidos por status, em um arquivo:
+
+```bash
+ja pedidos.json -q ".orders[].status" --tally --sort count
+```
+
+Só os pedidos grandes, em planilha:
+
+```bash
+ja pedidos.json -q ".orders[]" -w "total>1000" --csv > grandes.csv
+```
 
 Que chaves esta API devolve?
 

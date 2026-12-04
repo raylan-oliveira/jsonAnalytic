@@ -45,8 +45,8 @@ Windows 11, Go 1.27, 12th-gen Core i5:
 | `go vet .` | clean |
 | `go test .` | pass |
 | `go test -race .` | pass |
-| Statement coverage | 93.8 % |
-| Fuzzing, 40 s | 773 647 executions, no failure |
+| Statement coverage | 94.1 % |
+| Fuzzing | 773 647 executions in 40 s on 2.0.0, plus a 20 s run on 2.1.0; no failure |
 | Cross-compilation | windows, linux, darwin build |
 
 ## What is tested
@@ -77,6 +77,28 @@ These tests call `run()` — the real program entry point — with arguments, a 
 | Inputs | `TestHTTP` (a local test server: custom headers, user agent, 12 parallel downloads reported in order, HTTP 404, non-JSON response), `TestGlobAndMultipleInputs` |
 | Errors | `TestErrors` (position, snippet and caret; one bad input does not stop the others), `TestArgErrors` (every invalid command line exits with code 2) |
 | Presentation | `TestColorModes` (colours never alter the text; `NO_COLOR`), `TestFancyLayouts` (every mode rendered with colours on), `TestStyleHelpers` (number formatting, text width of CJK/combining characters, truncation, bars), `TestHelpAndVersion` |
+
+### Counting, filtering, folders, merging — `features_test.go`
+
+| Test | What it proves |
+|------|----------------|
+| `TestCount` | `--count` prints one number in every mode; a selected array is one value, its items are many |
+| `TestTally` | `--tally` for `-q`, `-k` and the key list; sorting, `-n`, containers; the difference between `-k` (any depth) and a path (exact position) |
+| `TestLimitEverywhere` | `-n` in keys, values, query, find, flat and schema, each with its stderr note; `--quiet` silences it |
+| `TestRawAndCompact` | `--raw` unescapes strings and leaves containers as JSON; `--jsonl` gives one value per line |
+| `TestWhere` | all seven operators, quoting, numbers vs text, `null`/`true`/`false`, missing fields, nested arrays, repeated conditions, `--where` without `-q`, and four malformed conditions |
+| `TestSelectionScopesOtherModes` | `-q` narrowing `-k`, `-S`, `-t`, `-s` and `--gen` |
+| `TestAnyChildWorksOnObjects` | `[]` iterates object members like jq, and `*` never matches more than one level |
+| `TestSchemaDepthAndJSON` | `-S -D`, and `-S --json` parsed back, including a field with two types |
+| `TestDiffAlignsScalarArrays` | insertion and removal in the middle of an array, in-place replacement, arrays of objects, `--brief`, `--exit-code`, root and empty arrays |
+| `TestDiffLargeArraysFallBackToPositions` | arrays too large to align are still compared correctly |
+| `TestExitCodeForSearches` | `--exit-code` for `-q` and `-F` |
+| `TestFolderInput` | a folder as input, `-R`, folders in a stdin list, cache files skipped, empty folder |
+| `TestMerge` | merged values, tally, count, keys, table, schema, stats and code generation; `-q` applied per input |
+| `TestMergeSkipsBrokenInputs` | a truncated file contributes nothing to merged output; the closing verdict line |
+| `TestManyInputsKeepOrder` | 60 files with 1, 2 and 16 parallel loads always come out in order |
+| `TestGzipAndUTF16` | gzip files (also from stdin and folder scans), UTF-16 LE and BE, a corrupt gzip |
+| `TestFormatHints` | the `hint:` line for ZIP, Zstandard, bzip2 and HTML |
 
 Notable details:
 

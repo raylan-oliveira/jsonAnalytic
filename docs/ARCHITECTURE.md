@@ -35,18 +35,19 @@ Every mode is just a different `Handler`. Listing keys needs a map of names; pri
 | File | Responsibility |
 |------|----------------|
 | `main.go` | command-line parsing, help text, error reporting, the per-input loop (`run`) |
-| `input.go` | inputs: files, globs, URLs (parallel download), stdin detection |
+| `input.go` | inputs: files, folders, globs, URLs, stdin detection, look-ahead loading, gzip / UTF-16 decoding |
+| `run.go` | runners: how a mode receives its inputs, one by one or merged |
 | `scan.go` | the scanner, `Handler` interface, string unescaping, compaction, path tracking (`pathT`) |
 | `keys.go` | **keys** and **values** modes, key glob matcher, the cache file |
 | `view.go` | **pretty / minify**, **tree**, **flat** |
-| `search.go` | **query** (parser + matcher) and **find / grep** |
+| `search.go` | **query** (parser + matcher), **--where** conditions and **find / grep** |
 | `schema.go` | schema inference, **schema** listing, **TypeScript / Go** generation |
 | `stats.go` | **stats** dashboard |
 | `table.go` | **table** and **csv** |
 | `diff.go` | **diff** |
 | `style.go` | palette, gradients, bars, text width/truncation, number formatting, logo |
 | `term_*.go` | per-OS terminal detection, ANSI/UTF-8 setup on Windows, terminal width |
-| `scan_test.go`, `cli_test.go` | tests, fuzz target and benchmarks |
+| `scan_test.go`, `cli_test.go`, `features_test.go` | tests, fuzz target and benchmarks |
 
 ## The scanner (`scan.go`)
 
@@ -79,7 +80,9 @@ Protocol for a handler: call `sel(key)` first in `Begin`/`Value`, `push` after o
 
 ## Queries
 
-`parseQuery` compiles a path such as `.users[].name` into a list of segments (`key`, `index`, `any index`, `any child`, `recursive`). `qmatch` compares that list with the current `segs` on every value. Containers that match are remembered on a small stack and emitted in `End`, when their raw byte range is known; the selected bytes are then re-scanned by the pretty printer.
+`parseQuery` compiles a path such as `.users[].name` into a list of segments (`key`, `index`, `any child`, `recursive`). `[]`, `[*]` and `.*` are the same segment: any child, exactly one level. `qmatch` compares that list with the current `segs` on every value. Containers that match are remembered on a small stack and emitted in `End`, when their raw byte range is known; the selected bytes are then re-scanned by the pretty printer.
+
+A `--where` condition is a compiled path, an operator and a literal. It is evaluated on each selected value by running the same query machinery on that value's bytes, so conditions cost nothing when they are not used and need no second data model when they are.
 
 ## Tree: two passes
 
@@ -89,9 +92,34 @@ To draw `├─` versus `└─`, and to print `users [4]` before the children, 
 
 `schemaH` folds the document into a small tree of `snode`s: one node per *structural position* (array items are merged into a single `elem` node). Each node records the set of types seen, how many times it appeared, how many times it was an object, a sample value and whether a number had a decimal part. A field is optional when it appeared fewer times than its parent was an object. The `--schema` listing, the TypeScript generator and the Go generator all read this one structure.
 
+## Runners: one input at a time, or all merged
+
+A mode is driven through a small interface (`run.go`):
+
+```go
+type runner interface {
+    add(src *source) error      // scan one input
+    finish() (string, error)    // render; returns the summary line
+}
+```
+
+Normally the main loop creates a runner per input and calls `add` then `finish`. With `--merge` it creates **one** runner, calls `add` for every input and `finish` once. Because the handlers only keep small aggregates (a map of keys, a schema tree, counters, table rows), merging needs no extra machinery: the same handler simply sees more events. Anything a handler keeps from the input is copied (`sampleOf`), so the input buffer can be freed.
+
+Modes that print as they scan (tree, flat, query, find, pretty, diff) are wrapped by `fnRunner` and are not merged.
+
+`docs()` is the other half: it returns what a mode should scan in an input — the whole document or, when `-q`/`--where` are present, the selected values. That is all it takes for `-q` to scope keys, values, schema, stats, tree, tables and code generation.
+
+In merged mode each input is validated with a no-op scan before it is added, so a truncated file can never leave half of itself in the totals. At ~1 GB/s that check is cheap.
+
 ## Inputs and concurrency
 
-`gather` creates one `source` per input and starts loading all of them immediately in goroutines; URL downloads are limited by a semaphore (`--jobs`). The main loop then waits for each source **in order**, so output is deterministic while downloads overlap. Files are read whole with `os.ReadFile`; the tool is designed for documents that fit in memory.
+`gather` expands every input (a folder becomes its JSON files, a glob its matches) into an ordered list of `source`s. Loading is **look-ahead**: a dispatcher goroutine starts loading source *i* only after taking a ticket from a channel of size `--jobs`, and the main loop returns a ticket after it has finished with each source and dropped its buffer. At most `--jobs` inputs are therefore in memory, however many files a folder has, while downloads and reads still overlap. The main loop waits for the sources **in order**, so output is deterministic.
+
+Each input is read whole (`os.ReadFile` or the HTTP body) — the tool is designed for documents that individually fit in memory — and passes through `decode`, which unpacks gzip and converts UTF-16.
+
+## Diff
+
+`diffH` flattens a document into leaves (`path`, raw value) and remembers which arrays contain only scalars. Objects are compared by path. Scalar arrays present on both sides are aligned with a longest-common-subsequence table, so an inserted enum value is one addition instead of a shift of every later index; a run with as many removals as additions is reported as in-place changes. Arrays holding containers, and scalar arrays too large for the table, are compared by position.
 
 ## Terminal handling
 

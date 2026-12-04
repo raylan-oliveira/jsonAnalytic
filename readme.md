@@ -19,10 +19,11 @@ Version 2 is a complete rewrite in Go of the original Python script. It keeps ev
 
 - **Fast** – a hand-written, zero-allocation scanner reads JSON at **~1 GB/s**; a 163 MB file is fully analysed in about a third of a second.
 - **Colourful** – true-colour output, gradients, bars, rainbow tree guides and boxed tables. Colours switch off automatically when you pipe the output, so it stays script-friendly.
-- **Everything is an input** – files, globs, URLs (fetched in parallel), raw JSON on stdin, lists of files/URLs on stdin, JSON Lines.
+- **Everything is an input** – files, whole folders, globs, URLs (fetched in parallel), raw JSON on stdin, lists of files/URLs on stdin, JSON Lines, gzip.
+- **Count and filter without a query language** – `--count`, `--tally`, `-n` and a declarative `--where`.
 - **14 modes** – keys, values, tree, stats, schema, flat, query, find, grep, table, CSV, pretty/minify, code generation (TypeScript / Go) and diff.
 - **Portable** – a single static executable, no runtime, no `pip install`.
-- **Tested** – 93 % statement coverage, fuzzing and a round-trip check against Go's standard library. See [docs/TESTING.md](docs/TESTING.md).
+- **Tested** – 94 % statement coverage, fuzzing and a round-trip check against Go's standard library. See [docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 
@@ -119,6 +120,34 @@ ja examples/sample.json -F ana
 ...
 ```
 
+### A whole folder at once
+
+```bash
+ja ./data -k url -m
+```
+
+Every distinct `url` found in any JSON file of the folder. `-m` (merge) makes keys, values, statistics, schemas and tables describe all the inputs together; `-R` includes subfolders.
+
+### Count, tally, filter
+
+```bash
+ja examples/sample.json -q ".users[]" --count
+```
+
+```bash
+ja examples/sample.json -q ".users[].name" --tally --sort count
+```
+
+```
+Ana     2
+Bruno   1
+Carla   1
+```
+
+```bash
+ja examples/sample.json -q ".users[]" -w "active==true" -w "id>1" -T -k id name
+```
+
 ### And more
 
 ```bash
@@ -159,6 +188,8 @@ cat examples/list_jsons.txt | ja -p -s
 | `--pretty` / `--minify` | **format** | re-indent or compact a document (also validates it) |
 | `--gen ts\|go` | **codegen** | TypeScript interfaces or Go structs inferred from the data |
 | `-d OTHER` | **diff** | structural, leaf-by-leaf comparison with another file or URL |
+
+Options that work across modes: `-m` merge inputs, `-R` recurse into folders, `--count`, `--tally`, `-n N`, `-w/--where`, `-r/--raw`, `--jsonl`.
 
 The complete reference, with every option and many examples, is in **[docs/USAGE.md](docs/USAGE.md)**.
 

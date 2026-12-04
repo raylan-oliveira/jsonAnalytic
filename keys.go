@@ -135,31 +135,65 @@ func (h *keysH) Value(k Kind, key []byte, off, end int) {
 	}
 	ki := h.note(k, key)
 	if ki.sample == nil {
-		ki.sample = h.d[off:end]
+		ki.sample = sampleOf(h.d[off:end])
 		ki.sk = k
 	}
 	h.cache.add(key, h.d[off:end])
 }
 
-func modeKeys(cfg *config, src *source, w *bufio.Writer, cb *cacheBuf) (string, error) {
-	h := &keysH{d: src.data, m: make(map[string]*keyInfo, 64), cache: cb}
-	if _, err := Parse(src.data, h); err != nil {
-		return "", err
+type keysR struct {
+	cfg *config
+	w   *bufio.Writer
+	h   *keysH
+}
+
+func (r *keysR) add(src *source) error {
+	ds, err := docs(r.cfg, src)
+	if err != nil {
+		return err
 	}
-	list := h.list
+	for _, d := range ds {
+		r.h.d = d
+		if _, err := Parse(d, r.h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *keysR) finish() (string, error) {
+	cfg, w, list := r.cfg, r.w, r.h.list
 	switch cfg.sortBy {
 	case "name":
 		sort.SliceStable(list, func(i, j int) bool { return list[i].name < list[j].name })
 	case "count":
 		sort.SliceStable(list, func(i, j int) bool { return list[i].count > list[j].count })
 	}
-	if cfg.hasRK {
+	all, total := len(list), 0
+	for _, ki := range list {
+		total += ki.count
+	}
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", all)
+		return "", nil
+	}
+	show, hidden := clip(all, cfg.limit)
+	list = list[:show]
+	if hidden > 0 {
+		cfg.note("… %s more keys (raise -n to see them)", commas(int64(hidden)))
+	}
+	switch {
+	case cfg.hasRK:
 		for _, ki := range list {
 			w.WriteString(strings.ReplaceAll(cfg.rk, "\x00", ki.name))
 		}
 		return "", nil
-	}
-	if !fancy {
+	case !fancy && cfg.tally:
+		for _, ki := range list {
+			fmt.Fprintf(w, "%s\t%d\n", ki.name, ki.count)
+		}
+		return "", nil
+	case !fancy:
 		for _, ki := range list {
 			w.WriteString(ki.name)
 			w.WriteByte('\n')
@@ -167,11 +201,10 @@ func modeKeys(cfg *config, src *source, w *bufio.Writer, cb *cacheBuf) (string, 
 		return "", nil
 	}
 
-	kw, maxCount, total := 3, 1, 0
+	kw, maxCount := 3, 1
 	for _, ki := range list {
 		kw = max(kw, width(ki.name))
 		maxCount = max(maxCount, ki.count)
-		total += ki.count
 	}
 	kw = min(kw, 36)
 	tw := 5
@@ -199,7 +232,7 @@ func modeKeys(cfg *config, src *source, w *bufio.Writer, cb *cacheBuf) (string, 
 		}
 		w.WriteByte('\n')
 	}
-	return fmt.Sprintf("%s unique keys · %s occurrences", commas(int64(len(list))), commas(int64(total))), nil
+	return fmt.Sprintf("%s unique keys · %s occurrences", commas(int64(all)), commas(int64(total))), nil
 }
 
 // ---------------------------------------------------------------- values
@@ -256,29 +289,37 @@ func (m *keyMatcher) match(key []byte) bool {
 	return r
 }
 
+// vrec is one distinct (key, value) pair and how often it was seen.
+type vrec struct {
+	key, text string
+	k         Kind
+	n         int
+}
+
 type valuesH struct {
 	d       []byte
 	w       *bufio.Writer
 	km      *keyMatcher
-	seen    map[string]struct{}
+	seen    map[string]*vrec
+	recs    []*vrec
 	scratch []byte
 	cbuf    []byte
 	total   int
-	uniq    int
 	label   bool
 	tmpl    string
 	hasTmpl bool
+	hold    bool // collect instead of printing as we go (--count, --tally)
+	limit   int
 	cache   *cacheBuf
 }
 
 func (h *valuesH) emit(k Kind, key, raw []byte) {
 	h.total++
 	h.scratch = append(append(append(h.scratch[:0], key...), 0), raw...)
-	if _, ok := h.seen[string(h.scratch)]; ok {
+	if r, ok := h.seen[string(h.scratch)]; ok {
+		r.n++
 		return
 	}
-	h.seen[string(h.scratch)] = struct{}{}
-	h.uniq++
 	text := raw
 	switch {
 	case k == KStr:
@@ -287,6 +328,20 @@ func (h *valuesH) emit(k Kind, key, raw []byte) {
 		h.cbuf = appendCompact(h.cbuf[:0], raw)
 		text = h.cbuf
 	}
+	rec := &vrec{k: k, n: 1}
+	h.seen[string(h.scratch)] = rec
+	h.recs = append(h.recs, rec)
+	if h.hold {
+		rec.key, rec.text = string(unesc(key)), string(text)
+		return
+	}
+	if h.limit > 0 && len(h.recs) > h.limit {
+		return
+	}
+	h.print(k, key, text)
+}
+
+func (h *valuesH) print(k Kind, key, text []byte) {
 	w := h.w
 	if h.hasTmpl {
 		w.WriteString(strings.ReplaceAll(h.tmpl, "\x00", string(text)))
@@ -334,17 +389,93 @@ func (h *valuesH) Value(k Kind, key []byte, off, end int) {
 	h.cache.add(key, h.d[off:end])
 }
 
-func modeValues(cfg *config, src *source, w *bufio.Writer, cb *cacheBuf) (string, error) {
+type valuesR struct {
+	cfg *config
+	w   *bufio.Writer
+	h   *valuesH
+}
+
+func newValuesR(cfg *config, w *bufio.Writer, cb *cacheBuf) *valuesR {
 	km := newKeyMatcher(cfg.keys, cfg.icase)
-	h := &valuesH{
-		d: src.data, w: w, km: km, cache: cb,
-		seen:  make(map[string]struct{}, 256),
+	return &valuesR{cfg: cfg, w: w, h: &valuesH{
+		w: w, km: km, cache: cb,
+		seen:  make(map[string]*vrec, 256),
 		label: len(cfg.keys) > 1 || km.hasGlob(),
 		tmpl:  cfg.rv, hasTmpl: cfg.hasRV,
+		hold: cfg.count || cfg.tally, limit: cfg.limit,
+	}}
+}
+
+func (r *valuesR) add(src *source) error {
+	ds, err := docs(r.cfg, src)
+	if err != nil {
+		return err
 	}
-	if _, err := Parse(src.data, h); err != nil {
-		return "", err
+	for _, d := range ds {
+		r.h.d = d
+		if _, err := Parse(d, r.h); err != nil {
+			return err
+		}
 	}
-	return fmt.Sprintf("%s unique values · %s matches for [%s]",
-		commas(int64(h.uniq)), commas(int64(h.total)), strings.Join(cfg.keys, ", ")), nil
+	return nil
+}
+
+func (r *valuesR) finish() (string, error) {
+	cfg, w, h := r.cfg, r.w, r.h
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", len(h.recs))
+		return "", nil
+	}
+	sum := fmt.Sprintf("%s unique values · %s matches for [%s]",
+		commas(int64(len(h.recs))), commas(int64(h.total)), strings.Join(cfg.keys, ", "))
+	if cfg.tally {
+		renderTally(cfg, w, h.recs, h.label)
+		return sum, nil
+	}
+	if _, hidden := clip(len(h.recs), cfg.limit); hidden > 0 {
+		cfg.note("… %s more values (raise -n to see them)", commas(int64(hidden)))
+	}
+	return sum, nil
+}
+
+// renderTally prints "value<TAB>count" (with the key first when several keys
+// are involved), honouring --sort and -n.
+func renderTally(cfg *config, w *bufio.Writer, recs []*vrec, label bool) {
+	switch cfg.sortBy {
+	case "name":
+		sort.SliceStable(recs, func(i, j int) bool { return recs[i].text < recs[j].text })
+	case "count":
+		sort.SliceStable(recs, func(i, j int) bool { return recs[i].n > recs[j].n })
+	}
+	show, hidden := clip(len(recs), cfg.limit)
+	recs = recs[:show]
+	if hidden > 0 {
+		cfg.note("… %s more values (raise -n to see them)", commas(int64(hidden)))
+	}
+	if !fancy {
+		for _, v := range recs {
+			if label {
+				w.WriteString(v.key + "\t")
+			}
+			fmt.Fprintf(w, "%s\t%d\n", v.text, v.n)
+		}
+		return
+	}
+	maxN := 1
+	for _, v := range recs {
+		maxN = max(maxN, v.n)
+	}
+	room := cols() - (2 + 9 + 2 + 12 + 2)
+	fmt.Fprintf(w, "  %s%s  %s  VALUE%s\n", P.Head, padL("COUNT", 9), padR("", 12), P.R)
+	for _, v := range recs {
+		fmt.Fprintf(w, "  %s%s%s  %s  ", P.Num, padL(commas(int64(v.n)), 9), P.R, bar(float64(v.n)/float64(maxN), 12))
+		text := oneLine(v.text)
+		if label {
+			fmt.Fprintf(w, "%s%s%s │ %s", P.Key, v.key, P.Punct, P.R)
+			text = fit(text, max(room-width(v.key)-3, 8))
+		} else {
+			text = fit(text, max(room, 8))
+		}
+		fmt.Fprintf(w, "%s%s%s\n", kindColor(v.k), text, P.R)
+	}
 }

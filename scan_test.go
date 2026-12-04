@@ -361,7 +361,11 @@ func benchMode(b *testing.B, args ...string) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := modes[cfg.mode](cfg, src, w, nil); err != nil {
+		r := newRunner(cfg, w, nil)
+		if err := r.add(src); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := r.finish(); err != nil {
 			b.Fatal(err)
 		}
 	}

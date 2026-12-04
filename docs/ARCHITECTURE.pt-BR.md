@@ -35,18 +35,19 @@ Cada modo é apenas um `Handler` diferente. Listar chaves precisa de um mapa de 
 | Arquivo | Responsabilidade |
 |---------|------------------|
 | `main.go` | leitura da linha de comando, texto de ajuda, exibição de erros, laço por entrada (`run`) |
-| `input.go` | entradas: arquivos, globs, URLs (download em paralelo), detecção do stdin |
+| `input.go` | entradas: arquivos, pastas, globs, URLs, detecção do stdin, carga antecipada, decodificação de gzip / UTF-16 |
+| `run.go` | runners: como um modo recebe as entradas, uma a uma ou mescladas |
 | `scan.go` | o scanner, a interface `Handler`, decodificação de escapes, compactação, rastreamento de caminho (`pathT`) |
 | `keys.go` | modos **chaves** e **valores**, casamento de chaves por glob, arquivo de cache |
 | `view.go` | **pretty / minify**, **árvore**, **plano** |
-| `search.go` | **consulta** (parser + casamento) e **busca / grep** |
+| `search.go` | **consulta** (parser + casamento), condições do **--where** e **busca / grep** |
 | `schema.go` | inferência de esquema, listagem do **esquema**, geração de **TypeScript / Go** |
 | `stats.go` | painel de **estatísticas** |
 | `table.go` | **tabela** e **csv** |
 | `diff.go` | **diff** |
 | `style.go` | paleta, gradientes, barras, largura e corte de texto, formatação de números, logo |
 | `term_*.go` | detecção de terminal por sistema operacional, configuração de ANSI/UTF-8 no Windows, largura do terminal |
-| `scan_test.go`, `cli_test.go` | testes, alvo de fuzzing e benchmarks |
+| `scan_test.go`, `cli_test.go`, `features_test.go` | testes, alvo de fuzzing e benchmarks |
 
 ## O scanner (`scan.go`)
 
@@ -79,7 +80,9 @@ Protocolo para um handler: chamar `sel(key)` primeiro em `Begin`/`Value`, `push`
 
 ## Consultas
 
-`parseQuery` compila um caminho como `.users[].name` em uma lista de segmentos (`chave`, `índice`, `qualquer índice`, `qualquer filho`, `recursivo`). `qmatch` compara essa lista com o `segs` atual a cada valor. Os contêineres que casam são lembrados em uma pequena pilha e emitidos em `End`, quando o intervalo de bytes brutos é conhecido; os bytes selecionados são então relidos pelo formatador.
+`parseQuery` compila um caminho como `.users[].name` em uma lista de segmentos (`chave`, `índice`, `qualquer filho`, `recursivo`). `[]`, `[*]` e `.*` são o mesmo segmento: qualquer filho, exatamente um nível. `qmatch` compara essa lista com o `segs` atual a cada valor. Os contêineres que casam são lembrados em uma pequena pilha e emitidos em `End`, quando o intervalo de bytes brutos é conhecido; os bytes selecionados são então relidos pelo formatador.
+
+Uma condição do `--where` é um caminho compilado, um operador e um literal. Ela é avaliada em cada valor selecionado rodando a mesma máquina de consulta sobre os bytes daquele valor — então as condições não custam nada quando não são usadas e não exigem um segundo modelo de dados quando são.
 
 ## Árvore: duas passadas
 
@@ -89,9 +92,34 @@ Para desenhar `├─` ou `└─`, e para imprimir `users [4]` antes dos filhos
 
 `schemaH` dobra o documento em uma pequena árvore de `snode`s: um nó por *posição estrutural* (os itens de um array são fundidos em um único nó `elem`). Cada nó registra o conjunto de tipos vistos, quantas vezes apareceu, quantas vezes foi objeto, um valor de exemplo e se algum número tinha parte decimal. Um campo é opcional quando apareceu menos vezes do que o pai foi objeto. A listagem `--schema`, o gerador de TypeScript e o gerador de Go leem essa mesma estrutura.
 
+## Runners: uma entrada por vez, ou todas mescladas
+
+Um modo é conduzido por uma interface pequena (`run.go`):
+
+```go
+type runner interface {
+    add(src *source) error      // lê uma entrada
+    finish() (string, error)    // renderiza; devolve a linha de resumo
+}
+```
+
+Normalmente o laço principal cria um runner por entrada e chama `add` e depois `finish`. Com `--merge` ele cria **um** runner, chama `add` para cada entrada e `finish` uma vez só. Como os handlers guardam apenas agregados pequenos (um mapa de chaves, uma árvore de esquema, contadores, linhas de tabela), mesclar não exige nenhuma máquina extra: o mesmo handler simplesmente vê mais eventos. Tudo o que um handler guarda da entrada é copiado (`sampleOf`), então o buffer da entrada pode ser liberado.
+
+Os modos que imprimem enquanto leem (árvore, plano, consulta, busca, pretty, diff) são embrulhados por `fnRunner` e não são mesclados.
+
+`docs()` é a outra metade: devolve o que um modo deve ler em uma entrada — o documento inteiro ou, quando há `-q`/`--where`, os valores selecionados. É só isso que faz o `-q` restringir chaves, valores, esquema, estatísticas, árvore, tabelas e geração de código.
+
+No modo mesclado, cada entrada é validada com uma leitura vazia antes de ser somada, então um arquivo truncado nunca deixa metade de si nos totais. A ~1 GB/s essa conferência é barata.
+
 ## Entradas e concorrência
 
-`gather` cria um `source` por entrada e começa a carregar todos imediatamente, em goroutines; os downloads de URL são limitados por um semáforo (`--jobs`). O laço principal então espera cada fonte **em ordem**, de modo que a saída é determinística mesmo com downloads simultâneos. Os arquivos são lidos inteiros com `os.ReadFile`; a ferramenta foi feita para documentos que cabem na memória.
+`gather` expande cada entrada (uma pasta vira os seus arquivos JSON, um glob vira os arquivos que casam) em uma lista ordenada de `source`s. A carga é **antecipada**: uma goroutine despachante só começa a carregar a fonte *i* depois de pegar um tíquete de um canal de tamanho `--jobs`, e o laço principal devolve um tíquete quando termina cada fonte e solta o buffer dela. Assim, no máximo `--jobs` entradas ficam na memória, não importa quantos arquivos a pasta tenha, e ainda assim downloads e leituras se sobrepõem. O laço principal espera as fontes **em ordem**, de modo que a saída é determinística.
+
+Cada entrada é lida inteira (`os.ReadFile` ou o corpo HTTP) — a ferramenta foi feita para documentos que, individualmente, cabem na memória — e passa por `decode`, que descompacta gzip e converte UTF-16.
+
+## Diff
+
+`diffH` achata um documento em folhas (`caminho`, valor bruto) e lembra quais arrays contêm apenas escalares. Objetos são comparados por caminho. Arrays de escalares presentes dos dois lados são alinhados com uma tabela de maior subsequência comum, então um valor de enum inserido é uma adição, e não um deslocamento de todos os índices seguintes; um trecho com o mesmo número de remoções e adições é relatado como alteração no lugar. Arrays que guardam contêineres, e arrays de escalares grandes demais para a tabela, são comparados por posição.
 
 ## Terminal
 

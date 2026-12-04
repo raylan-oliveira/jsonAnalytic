@@ -93,7 +93,7 @@ func (h *prettyH) Value(k Kind, key []byte, off, end int) {
 	h.post()
 }
 
-func modePretty(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
+func modePretty(cfg *config, src *source, w *bufio.Writer) (string, error) {
 	indent := cfg.indent
 	if cfg.mode == "minify" {
 		indent = -1
@@ -255,14 +255,23 @@ func (h *treeH) Value(k Kind, key []byte, off, end int) {
 	h.adv()
 }
 
-func modeTree(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	ch := &countH{}
-	if _, err := Parse(src.data, ch); err != nil {
+func modeTree(cfg *config, src *source, w *bufio.Writer) (string, error) {
+	ds, err := docs(cfg, src)
+	if err != nil {
 		return "", err
 	}
-	h := &treeH{d: src.data, w: w, counts: ch.counts, maxDepth: cfg.depth, strMax: 120}
-	Parse(src.data, h)
-	return fmt.Sprintf("%s nodes · %s containers", commas(int64(h.lines)), commas(int64(len(ch.counts)))), nil
+	nodes, boxes := 0, 0
+	for _, d := range ds {
+		ch := &countH{}
+		if _, err := Parse(d, ch); err != nil {
+			return "", err
+		}
+		h := &treeH{d: d, w: w, counts: ch.counts, maxDepth: cfg.depth, strMax: 120}
+		Parse(d, h)
+		nodes += h.lines
+		boxes += len(ch.counts)
+	}
+	return fmt.Sprintf("%s nodes · %s containers", commas(int64(nodes)), commas(int64(boxes))), nil
 }
 
 // ---------------------------------------------------------------- flat
@@ -296,10 +305,13 @@ func (h *flatH) Value(k Kind, key []byte, off, end int) {
 	h.p.adv()
 }
 
-func modeFlat(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
+func modeFlat(cfg *config, src *source, w *bufio.Writer) (string, error) {
 	n := 0
 	h := &flatH{d: src.data, emit: func(path []byte, k Kind, raw []byte) {
 		n++
+		if cfg.count || (cfg.limit > 0 && n > cfg.limit) {
+			return
+		}
 		w.WriteString(P.Path)
 		w.Write(path)
 		w.WriteString(P.Punct + " = " + kindColor(k))
@@ -308,6 +320,13 @@ func modeFlat(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, e
 	}}
 	if _, err := Parse(src.data, h); err != nil {
 		return "", err
+	}
+	if cfg.count {
+		fmt.Fprintf(w, "%d\n", n)
+		return "", nil
+	}
+	if _, hidden := clip(n, cfg.limit); hidden > 0 {
+		cfg.note("… %s more leaves (raise -n to see them)", commas(int64(hidden)))
 	}
 	return fmt.Sprintf("%s leaves", commas(int64(n))), nil
 }

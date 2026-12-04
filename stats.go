@@ -97,14 +97,38 @@ func (h *statsH) Value(k Kind, key []byte, off, end int) {
 	}
 }
 
-func modeStats(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, error) {
-	h := &statsH{d: src.data, keys: make(map[string]*int, 64)}
-	t0 := time.Now()
-	roots, err := Parse(src.data, h)
+type statsR struct {
+	cfg   *config
+	w     *bufio.Writer
+	h     *statsH
+	files int
+	bytes int64
+	roots int
+	el    time.Duration
+}
+
+func (r *statsR) add(src *source) error {
+	ds, err := docs(r.cfg, src)
 	if err != nil {
-		return "", err
+		return err
 	}
-	el := time.Since(t0)
+	t0 := time.Now()
+	for _, d := range ds {
+		r.h.d = d
+		n, err := Parse(d, r.h)
+		if err != nil {
+			return err
+		}
+		r.roots += n
+	}
+	r.el += time.Since(t0)
+	r.files++
+	r.bytes += int64(len(src.data))
+	return nil
+}
+
+func (r *statsR) finish() (string, error) {
+	cfg, w, h, el, roots, bytesIn := r.cfg, r.w, r.h, r.el, r.roots, r.bytes
 	var total int64
 	for _, n := range h.kinds {
 		total += n
@@ -114,11 +138,14 @@ func modeStats(cfg *config, src *source, w *bufio.Writer, _ *cacheBuf) (string, 
 	}
 	speed := "instant"
 	if s := el.Seconds(); s > 0 {
-		speed = fmt.Sprintf("%.0f MB/s", float64(len(src.data))/1048576/s)
+		speed = fmt.Sprintf("%.0f MB/s", float64(bytesIn)/1048576/s)
 	}
 
 	w.WriteString(section("Overview"))
-	row("Size", human(int64(len(src.data)))+P.R+P.D+fmt.Sprintf("  (%s bytes)", commas(int64(len(src.data)))))
+	if r.files > 1 {
+		row("Files", commas(int64(r.files)))
+	}
+	row("Size", human(bytesIn)+P.R+P.D+fmt.Sprintf("  (%s bytes)", commas(bytesIn)))
 	row("Documents", commas(int64(roots)))
 	row("Values", commas(total))
 	row("Max depth", strconv.Itoa(h.maxDepth))

@@ -19,10 +19,11 @@ A versão 2 é uma reescrita completa em Go do script original em Python. Ela ma
 
 - **Rápido** – um scanner escrito à mão, sem alocações, lê JSON a **~1 GB/s**; um arquivo de 163 MB é analisado em cerca de um terço de segundo.
 - **Colorido** – true color, gradientes, barras, guias em arco-íris na árvore e tabelas com bordas. As cores se desligam sozinhas quando a saída vai para um pipe, então continua ótimo para scripts.
-- **Qualquer entrada** – arquivos, globs, URLs (baixadas em paralelo), JSON direto no stdin, listas de arquivos/URLs no stdin, JSON Lines.
+- **Qualquer entrada** – arquivos, pastas inteiras, globs, URLs (baixadas em paralelo), JSON direto no stdin, listas de arquivos/URLs no stdin, JSON Lines, gzip.
+- **Contar e filtrar sem linguagem de consulta** – `--count`, `--tally`, `-n` e um `--where` declarativo.
 - **14 modos** – chaves, valores, árvore, estatísticas, esquema, plano, consulta, busca por texto, busca por regex, tabela, CSV, formatar/minificar, geração de código (TypeScript / Go) e diff.
 - **Portátil** – um executável estático, sem runtime, sem `pip install`.
-- **Testado** – 93 % de cobertura, fuzzing e verificação cruzada com a biblioteca padrão do Go. Veja [docs/TESTING.pt-BR.md](docs/TESTING.pt-BR.md).
+- **Testado** – 94 % de cobertura, fuzzing e verificação cruzada com a biblioteca padrão do Go. Veja [docs/TESTING.pt-BR.md](docs/TESTING.pt-BR.md).
 
 ## Instalação
 
@@ -109,6 +110,34 @@ ja examples/sample.json -q .products -T
 ja examples/sample.json -F ana
 ```
 
+### Uma pasta inteira de uma vez
+
+```bash
+ja ./dados -k url -m
+```
+
+Cada `url` distinta encontrada em qualquer arquivo JSON da pasta. `-m` (mesclar) faz chaves, valores, estatísticas, esquemas e tabelas descreverem todas as entradas juntas; `-R` inclui as subpastas.
+
+### Contar, agrupar, filtrar
+
+```bash
+ja examples/sample.json -q ".users[]" --count
+```
+
+```bash
+ja examples/sample.json -q ".users[].name" --tally --sort count
+```
+
+```
+Ana     2
+Bruno   1
+Carla   1
+```
+
+```bash
+ja examples/sample.json -q ".users[]" -w "active==true" -w "id>1" -T -k id name
+```
+
 ### E mais
 
 ```bash
@@ -146,7 +175,9 @@ cat examples/list_jsons.txt | ja -p -s
 | `--gen ts\|go` | **código** | interfaces TypeScript ou structs Go inferidas dos dados |
 | `-d OUTRO` | **diff** | comparação estrutural, folha a folha, com outro arquivo ou URL |
 
-Opções úteis: `-c` grava o arquivo de cache, `-rk` / `-rv` formatam cada chave/valor com um modelo, `--sort name|count`, `-I` ignora maiúsculas, `-n N` limita linhas, `--color always|never`, `--quiet`.
+Opções que valem em vários modos: `-m` mescla as entradas, `-R` desce nas subpastas, `--count`, `--tally`, `-n N`, `-w/--where`, `-r/--raw`, `--jsonl`.
+
+Outras opções úteis: `-c` grava o arquivo de cache, `-rk` / `-rv` formatam cada chave/valor com um modelo, `--sort name|count`, `-I` ignora maiúsculas, `-n N` limita linhas, `--color always|never`, `--quiet`.
 
 A referência completa, com todas as opções e muitos exemplos, está em **[docs/USAGE.pt-BR.md](docs/USAGE.pt-BR.md)**. `ja --help` mostra o resumo no terminal (em inglês).
 
